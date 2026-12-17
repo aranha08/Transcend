@@ -4,7 +4,7 @@
 #include "gui/Display.h"
 #include "gui/LookAndFeel.h"
 
-/** Rotary knob with a printed title and an editable amber value readout. */
+/** Rotary knob with a printed title and an editable value readout. */
 struct Knob : juce::Component
 {
     Knob();
@@ -24,11 +24,18 @@ struct Segment : juce::Component
     void bind (juce::AudioProcessorValueTreeState&, const juce::String& id);
     void unbind();
     void resized() override;
-    void setAccent (juce::Colour c);
 
     std::vector<std::pair<juce::String, float>> items;
     juce::OwnedArray<juce::TextButton> buttons;
     std::unique_ptr<juce::ParameterAttachment> att;
+};
+
+/** Small square button with a drawn undo / redo arrow. */
+struct UndoRedoButton : juce::Button
+{
+    explicit UndoRedoButton (bool isRedo);
+    void paintButton (juce::Graphics&, bool over, bool down) override;
+    const bool redo;
 };
 
 class TranscendEditor : public juce::AudioProcessorEditor, private juce::Timer
@@ -39,6 +46,7 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    bool keyPressed (const juce::KeyPress&) override;
 
 private:
     static constexpr int baseW = 1060, baseH = 690;
@@ -47,9 +55,18 @@ private:
     void rebuildPointPanel();
     void selectNode (int);
     void selectBand (int);
+    void applySkin (int index, bool rememberAsDefault);
+    void toggleLink();
+    void toggleActive();
+    void setWithGesture (const juce::String& id, float value);
+
+    /** Parameter ID of the selected node / band (empty when the Spectral range layer is selected). */
+    juce::String pointParam (const char* name) const;
+    bool rangeSelected() const { return shownEngine == pid::spectral && selSpec < 0; }
 
     TranscendProcessor& proc;
     ui::LookAndFeel lnf;
+    juce::TooltipWindow tooltips { this, 700 };
 
     struct Content : juce::Component
     {
@@ -61,28 +78,29 @@ private:
 
     // header
     Segment engineSel { { { "SPECTRAL", 0.0f }, { "NODES", 1.0f }, { "MULTIBAND", 2.0f } } };
-    juce::ComboBox osBox;
+    UndoRedoButton undoBtn { false }, redoBtn { true };
+    juce::ComboBox skinBox, osBox;
     juce::TextButton scBtn { "SIDECHAIN" }, deltaBtn { "DELTA" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> osAtt;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> scAtt, deltaAtt;
-    juce::Label osLabel;
 
-    // point panel
+    // point panel (selected node / band, or the spectral settings)
     juce::Label pointTitle;
     juce::OwnedArray<juce::TextButton> pointBtns;
-    juce::TextButton onBtn { "ON" };
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> onAtt;
-    Segment modeSel { { { "CUT", 0.0f }, { "BOOST", 1.0f }, { "BOTH", 2.0f } } };
+    juce::TextButton rangeBtn { "RANGE" }, activeBtn { "ACTIVE" }, linkBtn { "LINK TO GLOBAL" };
+    Segment modeSel { { { "CUT", 0.0f }, { "BOOST", 1.0f } } };
     Segment bandCount { { { "2", 2.0f }, { "3", 3.0f }, { "4", 4.0f }, { "5", 5.0f }, { "6", 6.0f } } };
-    juce::Label bandCountLabel, resLabel;
+    juce::Label bandCountLabel, resLabel, spectralHint;
     juce::ComboBox resBox;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> resAtt;
-    std::array<Knob, 4> pointKnobs;
+    std::array<Knob, 5> pointKnobs; // location, location, amount, speed, sensitivity
 
-    // dynamics panel
+    // global panel
     std::array<Knob, 5> dynKnobs;
 
-    int shownEngine = -1, selNode = 0, selBand = 0, shownBands = -1;
+    int shownEngine = -1, selNode = 0, selBand = 0, shownBands = -1, shownMode = -1, shownLink = -1;
+    int selSpec = -1; // Spectral engine: -1 = the range layer, 0..7 = a node
+    juce::String shownSkin;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TranscendEditor)
 };

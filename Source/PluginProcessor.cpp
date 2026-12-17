@@ -14,16 +14,27 @@ TranscendProcessor::TranscendProcessor()
     prm.delta = g (pid::delta); prm.output = g (pid::output); prm.sidechain = g (pid::sidechain);
     prm.oversampling = g (pid::oversampling); prm.resolution = g (pid::resolution);
     prm.specLow = g (pid::specLow); prm.specHigh = g (pid::specHigh); prm.numBands = g (pid::numBands);
-    for (int i = 0; i < pid::numNodes; ++i)
+    prm.specOn = g (pid::specOn);
+    auto nodeSet = [&] (Cached::NodeSet& set, std::function<juce::String (int, const char*)> id)
     {
-        prm.nOn[(size_t) i] = g (pid::node (i, "on"));     prm.nFreq[(size_t) i] = g (pid::node (i, "freq"));
-        prm.nQ[(size_t) i] = g (pid::node (i, "q"));       prm.nMode[(size_t) i] = g (pid::node (i, "mode"));
-        prm.nCut[(size_t) i] = g (pid::node (i, "cut"));   prm.nBoost[(size_t) i] = g (pid::node (i, "boost"));
-    }
+        for (size_t i = 0; i < (size_t) pid::numNodes; ++i)
+        {
+            const int k = (int) i;
+            set.on[i] = g (id (k, "on"));       set.active[i] = g (id (k, "active"));
+            set.freq[i] = g (id (k, "freq"));   set.q[i] = g (id (k, "q"));
+            set.mode[i] = g (id (k, "mode"));   set.cut[i] = g (id (k, "cut"));
+            set.boost[i] = g (id (k, "boost")); set.link[i] = g (id (k, "link"));
+            set.speed[i] = g (id (k, "speed")); set.sens[i] = g (id (k, "sens"));
+        }
+    };
+    nodeSet (prm.n, pid::node);
+    nodeSet (prm.sn, pid::snode);
     for (int i = 0; i < pid::maxBands; ++i)
     {
         prm.bMode[(size_t) i] = g (pid::band (i, "mode")); prm.bCut[(size_t) i] = g (pid::band (i, "cut"));
         prm.bBoost[(size_t) i] = g (pid::band (i, "boost"));
+        prm.bLink[(size_t) i] = g (pid::band (i, "link")); prm.bSpeed[(size_t) i] = g (pid::band (i, "speed"));
+        prm.bSens[(size_t) i] = g (pid::band (i, "sens"));
     }
     for (int i = 0; i < pid::maxBands - 1; ++i)
         prm.xo[(size_t) i] = g (pid::xover (i));
@@ -50,6 +61,7 @@ void TranscendProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     currentRate = rate;
 
     const int maxLookBase = (int) std::ceil (0.005 * rate) + 1;
+    spectral.prepare (rate);
     for (int i = 0; i < numOs; ++i)
     {
         const int f = 1 << i;
@@ -61,7 +73,6 @@ void TranscendProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
             osSide[(size_t) i].prepare (2, i, maxBlock);
         }
     }
-    spectral.prepare (rate);
 
     dry.setSize (2, maxBlock);
     side.setSize (2, maxBlock);
@@ -96,10 +107,28 @@ int TranscendProcessor::computeLatency (int engine, int osIndex) const
     return look + osLat;
 }
 
+tr::NodeParams TranscendProcessor::nodeParams (const Cached::NodeSet& set, int i, const tr::Dynamics& global) const noexcept
+{
+    const auto k = (size_t) i;
+    tr::NodeParams p;
+    p.on = v (set.on[k]) > 0.5f && v (set.active[k]) > 0.5f; // placed and not bypassed
+    p.freq = v (set.freq[k]);
+    p.q = v (set.q[k]);
+    p.shape = { (tr::Mode) (int) v (set.mode[k]), v (set.cut[k]), v (set.boost[k]) };
+    // a linked node follows the global Speed and Sensitivity, otherwise it uses its own
+    p.dyn = v (set.link[k]) > 0.5f ? global : tr::Dynamics { v (set.speed[k]), v (set.sens[k]) * 0.01f };
+    return p;
+}
+
 void TranscendProcessor::updateEngines (int engine, int osIndex)
 {
     const float speed = v (prm.speed);
     const float sens = v (prm.sens) * 0.01f;
+    // a linked node / band follows the global Speed and Sensitivity, otherwise it uses its own
+    auto dyn = [&] (const std::atomic<float>* link, const std::atomic<float>* sp, const std::atomic<float>* se)
+    {
+        return v (link) > 0.5f ? tr::Dynamics { speed, sens } : tr::Dynamics { v (sp), v (se) * 0.01f };
+    };
     const int lookBase = (int) std::lround (v (prm.look) * 0.001 * rate);
 
     if (engine == pid::spectral)
@@ -111,34 +140,32 @@ void TranscendProcessor::updateEngines (int engine, int osIndex)
             lastRes = res;
         }
         tr::Shape sh { (tr::Mode) (int) v (prm.mode), v (prm.cut), v (prm.boost) };
-        spectral.setParams (sh, speed, sens, v (prm.specLow), v (prm.specHigh));
+        spectral.setRange (sh, v (prm.specOn) > 0.5f, v (prm.specLow), v (prm.specHigh));
+        spectral.setGlobalDynamics (speed, sens);
+        for (int i = 0; i < pid::numNodes; ++i)
+            spectral.setNode (i, nodeParams (prm.sn, i, { speed, sens }));
     }
     else if (engine == pid::nodes)
     {
         auto& e = nodeEng[(size_t) osIndex];
-        e.setDetector (speed, sens);
         e.setLookahead (lookBase << osIndex);
         for (int i = 0; i < pid::numNodes; ++i)
-        {
-            tr::NodeEngine::NodeParams p;
-            p.on = v (prm.nOn[(size_t) i]) > 0.5f;
-            p.freq = v (prm.nFreq[(size_t) i]);
-            p.q = v (prm.nQ[(size_t) i]);
-            p.shape = { (tr::Mode) (int) v (prm.nMode[(size_t) i]), v (prm.nCut[(size_t) i]), v (prm.nBoost[(size_t) i]) };
-            e.setNode (i, p);
-        }
+            e.setNode (i, nodeParams (prm.n, i, { speed, sens }));
     }
     else
     {
         auto& e = bandEng[(size_t) osIndex];
-        e.setDetector (speed, sens);
         e.setLookahead (lookBase << osIndex);
         float xo[pid::maxBands - 1];
         tr::Shape sh[pid::maxBands];
+        tr::Dynamics dy[pid::maxBands];
         for (int i = 0; i < pid::maxBands - 1; ++i) xo[i] = v (prm.xo[(size_t) i]);
         for (int i = 0; i < pid::maxBands; ++i)
+        {
             sh[i] = { (tr::Mode) (int) v (prm.bMode[(size_t) i]), v (prm.bCut[(size_t) i]), v (prm.bBoost[(size_t) i]) };
-        e.setBands ((int) v (prm.numBands), xo, sh);
+            dy[i] = dyn (prm.bLink[(size_t) i], prm.bSpeed[(size_t) i], prm.bSens[(size_t) i]);
+        }
+        e.setBands ((int) v (prm.numBands), xo, sh, dy);
     }
 }
 
@@ -220,7 +247,7 @@ void TranscendProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     }
     else
     {
-                float* io[2] = { main.getWritePointer (0), numCh > 1 ? main.getWritePointer (1) : nullptr };
+        float* io[2] = { main.getWritePointer (0), numCh > 1 ? main.getWritePointer (1) : nullptr };
         int upN = n;
         if (useSide)
             for (int c = 0; c < numCh; ++c) sidePtr[c] = side.getReadPointer (c);

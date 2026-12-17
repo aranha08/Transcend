@@ -1,6 +1,6 @@
 // Transcend - "Multiband" engine: 2..6 bands split by phase-compensated
 // Linkwitz-Riley 24 dB/oct crossovers at exact frequencies. Each band has its
-// own transient detector and its own cut/boost behaviour. With all gains at
+// own transient detector (with its own speed / sensitivity) and its own cut or boost. With all gains at
 // 0 dB the bands sum to a flat (all-pass) response.
 #pragma once
 
@@ -42,9 +42,8 @@ public:
     }
 
     void setLookahead (int samples) noexcept { delay.setDelay (samples); }
-    void setDetector (float speedMs, float sensitivity) noexcept { det.set (rate / decim, speedMs, sensitivity); }
 
-    void setBands (int count, const float* crossovers /* count-1 values, Hz */, const Shape* shapes)
+    void setBands (int count, const float* crossovers /* count-1 values, Hz */, const Shape* shapes, const Dynamics* dyns)
     {
         count = std::clamp (count, 2, maxBands);
         if (count != numBands)
@@ -62,7 +61,10 @@ public:
             prev = f;
         }
         for (int i = 0; i < numBands; ++i)
+        {
             shape[(size_t) i] = shapes[i];
+            detSet[(size_t) i].update (rate / decim, dyns[i]);
+        }
     }
 
     void process (float* const* io, const float* const* side, int numChannels, int numSamples) noexcept
@@ -110,7 +112,7 @@ public:
                     bandPow[nb - 1] = std::max (bandPow[nb - 1], rest * rest);
                 }
                 for (int b = 0; b < nb; ++b)
-                    targetLin[(size_t) b] = dbToGain (transientGainDb (dets[(size_t) b].process (bandPow[b], det), shape[(size_t) b]));
+                    targetLin[(size_t) b] = dbToGain (transientGainDb (dets[(size_t) b].process (bandPow[b], detSet[(size_t) b]), shape[(size_t) b]));
             }
             for (int b = 0; b < nb; ++b)
                 gainLin[(size_t) b] = targetLin[(size_t) b] + (gainLin[(size_t) b] - targetLin[(size_t) b]) * smoothCoef;
@@ -166,8 +168,8 @@ private:
     std::array<Shape, maxBands> shape {};
     std::array<float, maxBands> gainsDb {}, gainLin {}, targetLin {};
     std::array<Detector, maxBands> dets;
+    std::array<DetectorSettings, maxBands> detSet;
     std::array<Channel, maxChannels> chans;
-    DetectorSettings det;
     DelayLine delay;
     float smoothCoef = 0.0f;
     int decim = 1, decimCount = 0;

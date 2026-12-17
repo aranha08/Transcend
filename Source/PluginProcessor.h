@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Parameters.h"
+#include "UndoHistory.h"
 #include "dsp/MultibandEngine.h"
 #include "dsp/NodeEngine.h"
 #include "dsp/Oversampler.h"
@@ -70,6 +71,7 @@ public:
     void setStateInformation (const void*, int) override;
 
     juce::AudioProcessorValueTreeState apvts;
+    UndoHistory undo { *this }; // must come after apvts, which creates the parameters
 
     // ---- GUI data (read-only from the message thread)
     AnalyserTap tapIn, tapOut;
@@ -87,13 +89,16 @@ private:
     struct Cached
     {
         std::atomic<float>* engine, *mode, *cut, *boost, *speed, *sens, *look, *mix, *delta, *output,
-            *sidechain, *oversampling, *resolution, *specLow, *specHigh, *numBands;
-        std::array<std::atomic<float>*, pid::numNodes> nOn, nFreq, nQ, nMode, nCut, nBoost;
-        std::array<std::atomic<float>*, pid::maxBands> bMode, bCut, bBoost;
+            *sidechain, *oversampling, *resolution, *specLow, *specHigh, *specOn, *numBands;
+        /** One set of node parameters (the Nodes engine's or the Spectral engine's). */
+        struct NodeSet { std::array<std::atomic<float>*, pid::numNodes> on, active, freq, q, mode, cut, boost, link, speed, sens; };
+        NodeSet n, sn;
+        std::array<std::atomic<float>*, pid::maxBands> bMode, bCut, bBoost, bLink, bSpeed, bSens;
         std::array<std::atomic<float>*, pid::maxBands - 1> xo;
     } prm;
     static float v (const std::atomic<float>* p) noexcept { return p->load (std::memory_order_relaxed); }
     void updateEngines (int engine, int osIndex);
+    tr::NodeParams nodeParams (const Cached::NodeSet&, int i, const tr::Dynamics& global) const noexcept;
     int computeLatency (int engine, int osIndex) const;
 
     std::array<tr::NodeEngine, numOs> nodeEng;

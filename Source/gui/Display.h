@@ -7,10 +7,13 @@
 
 /**
     The central analyser: input/output spectrum plus an engine-specific editor.
-      Nodes:     drag a handle to set its exact frequency (Shift = fine), wheel = Q,
-                 double-click empty space = add a node, double-click a node = remove it.
+      Nodes and Spectral nodes:
+                 drag a handle to set its exact frequency (Shift = fine), wheel = Q,
+                 double-click empty space = add a node, double-click a node = remove it,
+                 Alt/Option-click a node or click the power icon on its label = bypass / activate,
+                 right-click a node = menu (active, cut / boost, remove).
       Multiband: drag crossover lines, click a band to select it.
-      Spectral:  drag the left/right edges of the processing range.
+      Spectral:  also drag the left/right edges of the range layer; clicking one selects the range.
 */
 class Display : public juce::Component, private juce::Timer
 {
@@ -29,7 +32,7 @@ public:
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     void mouseExit (const juce::MouseEvent&) override;
 
-    int selectedNode = 0, selectedBand = 0;
+    int selectedNode = 0, selectedBand = 0; // selectedNode -1 = the Spectral range layer
     std::function<void (int)> onSelectNode, onSelectBand;
 
 private:
@@ -45,6 +48,17 @@ private:
     float pv (const juce::String& id) const { return proc.apvts.getRawParameterValue (id)->load(); }
     void setParam (const juce::String& id, float value);
 
+    // nodes of the current engine (Nodes engine or Spectral engine)
+    juce::String nid (int i, const char* p) const;
+    bool placed (int i) const { return pv (nid (i, "on")) > 0.5f; }
+    bool active (int i) const { return pv (nid (i, "active")) > 0.5f; }
+    bool labelShown (int i) const;
+    juce::Rectangle<float> labelBox (int i) const;
+    juce::Rectangle<float> powerRect (int i) const { return labelBox (i).removeFromLeft (20.0f); }
+    void toggleActive (int i);
+    void showNodeMenu (int i);
+    float specGainAt (float f) const;
+
     int hitNode (juce::Point<float>) const;
     int hitCrossover (juce::Point<float>) const;
     int hitSpecEdge (juce::Point<float>) const; // 0 low, 1 high
@@ -52,7 +66,7 @@ private:
 
     void paintGrid (juce::Graphics&);
     void paintSpectrum (juce::Graphics&);
-    void paintNodes (juce::Graphics&);
+    void paintNodes (juce::Graphics&, bool spectral);
     void paintBands (juce::Graphics&);
     void paintSpectral (juce::Graphics&);
 
@@ -71,5 +85,6 @@ private:
     Drag drag = Drag::none;
     int dragIndex = -1, hoverNode = -1, hoverCrossover = -1, hoverEdge = -1;
     juce::String dragParam;
+    juce::Point<float> hoverPos;
     float dragStartNorm = 0.0f, dragStartX = 0.0f;
 };

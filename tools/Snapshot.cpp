@@ -1,7 +1,9 @@
 // Dev tool: feeds a synthetic drum loop through the processor and renders the
-// editor for each engine to PNG (offscreen). Build with -DTRANSCEND_SNAPSHOT=ON.
+// editor for each engine, then the Nodes view in every skin, to PNG (offscreen).
+// Build with -DTRANSCEND_SNAPSHOT=ON.
 #include "../Source/PluginEditor.h"
 #include "../Source/PluginProcessor.h"
+#include "../Source/gui/LookAndFeel.h"
 
 #include <random>
 
@@ -11,7 +13,7 @@ class SnapshotApp : public JUCEApplication, private Timer
 {
 public:
     const String getApplicationName() override { return "TranscendSnapshot"; }
-    const String getApplicationVersion() override { return "1.0"; }
+    const String getApplicationVersion() override { return "1.1"; }
 
     void initialise (const String& args) override
     {
@@ -21,6 +23,11 @@ public:
         proc->prepareToPlay (48000.0, 480);
         editor.reset (proc->createEditor());
         editor->setSize (1060, 690);
+        // show node 1 with its own speed / sensitivity
+        auto set = [this] (const String& id, float v) { auto* p = proc->apvts.getParameter (id); p->setValueNotifyingHost (p->convertTo0to1 (v)); };
+        set (pid::node (0, "link"), 0.0f);
+        set (pid::node (0, "speed"), 60.0f);
+        set (pid::node (0, "sens"), 70.0f);
         setEngine (1);
         startTimer (10);
     }
@@ -60,15 +67,37 @@ private:
         {
             static const char* names[] = { "spectral", "nodes", "multiband" };
             const int engine = (int) proc->apvts.getRawParameterValue (pid::engine)->load();
+            const auto& skins = ui::skins();
+            const String file = shots < 3 ? String ("gui_") + names[engine]
+                                          : "skin_" + skins[(size_t) (shots - 3)].name.replaceCharacter (' ', '_').toLowerCase();
             auto img = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);
-            FileOutputStream os (outDir.getChildFile (String ("gui_") + names[engine] + ".png"));
+            FileOutputStream os (outDir.getChildFile (file + ".png"));
             os.setPosition (0);
             os.truncate();
             PNGImageFormat().writeImageToStream (img, os);
 
             ++shots;
             if (shots == 1) setEngine (2);
-            else if (shots == 2) setEngine (0);
+            else if (shots == 2)
+            {
+                // spectral: range off, three nodes (boost, cut, one bypassed)
+                auto set = [this] (const String& id, float v) { auto* p = proc->apvts.getParameter (id); p->setValueNotifyingHost (p->convertTo0to1 (v)); };
+                set (pid::specOn, 0.0f);
+                set (pid::snode (0, "on"), 1.0f); set (pid::snode (0, "freq"), 70.0f);  set (pid::snode (0, "mode"), 1.0f); set (pid::snode (0, "boost"), 9.0f);
+                set (pid::snode (1, "on"), 1.0f); set (pid::snode (1, "freq"), 3200.0f); set (pid::snode (1, "q"), 0.7f); set (pid::snode (1, "cut"), 12.0f);
+                set (pid::snode (0, "link"), 0.0f); set (pid::snode (0, "speed"), 80.0f); set (pid::snode (0, "sens"), 70.0f);
+                set (pid::snode (2, "on"), 1.0f); set (pid::snode (2, "freq"), 11000.0f); set (pid::snode (2, "active"), 0.0f);
+                setEngine (0);
+                // reopen the editor, as a user would, so it opens on the first spectral node
+                editor.reset();
+                editor.reset (proc->createEditor());
+                editor->setSize (1060, 690);
+            }
+            else if (shots - 3 < (int) skins.size())
+            {
+                setEngine (1);
+                proc->apvts.state.setProperty ("skin", skins[(size_t) (shots - 3)].name, nullptr);
+            }
             else { stopTimer(); quit(); }
         }
     }

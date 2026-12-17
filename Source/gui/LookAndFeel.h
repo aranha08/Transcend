@@ -1,6 +1,6 @@
-// Transcend - dark minimal look with knobs inspired by vintage analog synth panels:
-// knurled black skirt, flat cap, white pointer line, printed 0-10 scale, and
-// high-contrast amber "LCD" value readouts.
+// Transcend - minimal look with knobs inspired by vintage analog synth panels:
+// knurled skirt, flat cap, pointer line, printed 0-10 scale, and high-contrast
+// "LCD" value readouts. All colours come from the active skin.
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -8,19 +8,65 @@
 
 namespace ui
 {
-namespace col
+/** One complete colour scheme. Every colour the UI paints comes from the active skin. */
+struct Skin
 {
-const juce::Colour bg        { 0xff121315 };
-const juce::Colour panel     { 0xff1a1b1e };
-const juce::Colour panelEdge { 0xff2c2d31 };
-const juce::Colour grid      { 0xff25272b };
-const juce::Colour text      { 0xffe9e1cc }; // panel-print cream
-const juce::Colour dim       { 0xff8a867c };
-const juce::Colour cut       { 0xfff2762e }; // orange: attenuation
-const juce::Colour boost     { 0xfff4d35e }; // warm yellow: emphasis
-const juce::Colour lcd       { 0xff0a0a0b };
-const juce::Colour lcdText   { 0xffffb547 };
-} // namespace col
+    juce::String name;
+    juce::Colour bg, panel, panelEdge;       // window, panels, panel outlines
+    juce::Colour text, dim;                  // printed text, secondary text
+    juce::Colour cut, boost;                 // attenuation / emphasis accents
+    juce::Colour lcd, lcdText;               // value readouts, combo boxes
+    juce::Colour screen, screenGrid, screenText, screenDim, spectrumFill; // the central display
+    juce::Colour knobSkirtTop, knobSkirtBottom, knobCapTop, knobCapBottom, knobPointer;
+    juce::Colour button, buttonText;         // unlit buttons
+};
+
+/** Built-in skins. The first one is the default. */
+inline const std::vector<Skin>& skins()
+{
+    using C = juce::Colour;
+    static const std::vector<Skin> all {
+        { "Midnight",
+          C (0xff121315), C (0xff1a1b1e), C (0xff2c2d31), C (0xffe9e1cc), C (0xff8a867c),
+          C (0xfff2762e), C (0xfff4d35e), C (0xff0a0a0b), C (0xffffb547),
+          C (0xff0a0a0b), C (0xff25272b), C (0xffe9e1cc), C (0xff8a867c), C (0xff3b3d42),
+          C (0xff3a3b3e), C (0xff09090a), C (0xff2e2f32), C (0xff121314), C (0xfff4f1e8), C (0xff0a0a0b), C (0xffe9e1cc) },
+        { "Daylight",
+          C (0xffe9e5dc), C (0xfff6f3ec), C (0xffcfc9bb), C (0xff2b2925), C (0xff756f63),
+          C (0xffd9531a), C (0xffb88a00), C (0xff1d1e21), C (0xffffb547),
+          C (0xfffbfaf6), C (0xffe3ded3), C (0xff2b2925), C (0xff8a8478), C (0xffd8d3c8),
+          C (0xff4a4b4f), C (0xff1a1b1d), C (0xff3a3b3e), C (0xff202123), C (0xfff4f1e8), C (0xfffbfaf6), C (0xff2b2925) },
+        { "Ocean",
+          C (0xff0d1620), C (0xff13202d), C (0xff233648), C (0xffd6e4ee), C (0xff7d93a5),
+          C (0xffff7a59), C (0xff5fd8c8), C (0xff071019), C (0xff7fd6ff),
+          C (0xff071019), C (0xff17283a), C (0xffd6e4ee), C (0xff7d93a5), C (0xff2a4258),
+          C (0xff33465a), C (0xff070d14), C (0xff28394b), C (0xff0e1824), C (0xffe8f4ff), C (0xff071019), C (0xffd6e4ee) },
+        { "Neon",
+          C (0xff120e1b), C (0xff1b1528), C (0xff342a4a), C (0xffeee6ff), C (0xff9488ad),
+          C (0xffff4fa3), C (0xff42e8ff), C (0xff0b0812), C (0xff42e8ff),
+          C (0xff0b0812), C (0xff241c36), C (0xffeee6ff), C (0xff9488ad), C (0xff3a2d55),
+          C (0xff3d3352), C (0xff0a0710), C (0xff2f2642), C (0xff130f1c), C (0xffffffff), C (0xff0b0812), C (0xffeee6ff) },
+        { "Forest",
+          C (0xff121611), C (0xff1a2019), C (0xff2e3a2c), C (0xffe3e8d5), C (0xff8b9580),
+          C (0xffe8833a), C (0xffc6e06a), C (0xff090c08), C (0xffc6e06a),
+          C (0xff090c08), C (0xff202a1e), C (0xffe3e8d5), C (0xff8b9580), C (0xff34432f),
+          C (0xff3a4236), C (0xff080a07), C (0xff2c3429), C (0xff121611), C (0xfff1f5e6), C (0xff090c08), C (0xffe3e8d5) },
+        { "High Contrast",
+          C (0xff000000), C (0xff0b0b0b), C (0xff6a6a6a), C (0xffffffff), C (0xffcfcfcf),
+          C (0xffff6a00), C (0xffffe600), C (0xff000000), C (0xffffffff),
+          C (0xff000000), C (0xff3a3a3a), C (0xffffffff), C (0xffcfcfcf), C (0xff4a4a4a),
+          C (0xff505050), C (0xff000000), C (0xff303030), C (0xff000000), C (0xffffffff), C (0xff000000), C (0xffffffff) },
+    };
+    return all;
+}
+
+inline int skinIndex (const juce::String& name)
+{
+    for (int i = 0; i < (int) skins().size(); ++i)
+        if (skins()[(size_t) i].name == name)
+            return i;
+    return 0;
+}
 
 /** Embedded typefaces, so text renders identically on every OS. */
 struct Fonts
@@ -44,32 +90,39 @@ inline juce::Font monoFont (float h)
 class LookAndFeel : public juce::LookAndFeel_V4
 {
 public:
-    LookAndFeel()
+    LookAndFeel() { setSkin (skins().front()); }
+
+    const Skin& skin() const noexcept { return sk; }
+
+    void setSkin (const Skin& newSkin)
     {
-        setColour (juce::ResizableWindow::backgroundColourId, col::bg);
-        setColour (juce::Slider::textBoxTextColourId, col::lcdText);
-        setColour (juce::Slider::textBoxBackgroundColourId, col::lcd);
-        setColour (juce::Slider::textBoxOutlineColourId, col::panelEdge);
-        setColour (juce::Slider::textBoxHighlightColourId, col::cut.withAlpha (0.4f));
-        setColour (juce::Label::textColourId, col::text);
-        setColour (juce::TextEditor::textColourId, col::lcdText);
-        setColour (juce::TextEditor::backgroundColourId, col::lcd);
-        setColour (juce::TextEditor::highlightColourId, col::cut.withAlpha (0.4f));
-        setColour (juce::CaretComponent::caretColourId, col::lcdText);
-        setColour (juce::ComboBox::backgroundColourId, col::lcd);
-        setColour (juce::ComboBox::textColourId, col::lcdText);
-        setColour (juce::ComboBox::outlineColourId, col::panelEdge);
-        setColour (juce::ComboBox::arrowColourId, col::dim);
-        setColour (juce::PopupMenu::backgroundColourId, col::panel);
-        setColour (juce::PopupMenu::textColourId, col::text);
-        setColour (juce::PopupMenu::highlightedBackgroundColourId, col::cut);
+        sk = newSkin;
+        setColour (juce::ResizableWindow::backgroundColourId, sk.bg);
+        setColour (juce::Slider::textBoxTextColourId, sk.lcdText);
+        setColour (juce::Slider::textBoxBackgroundColourId, sk.lcd);
+        setColour (juce::Slider::textBoxOutlineColourId, sk.panelEdge);
+        setColour (juce::Slider::textBoxHighlightColourId, sk.cut.withAlpha (0.4f));
+        setColour (juce::Label::textColourId, sk.text);
+        setColour (juce::TextEditor::textColourId, sk.lcdText);
+        setColour (juce::TextEditor::backgroundColourId, sk.lcd);
+        setColour (juce::TextEditor::highlightColourId, sk.cut.withAlpha (0.4f));
+        setColour (juce::TextEditor::highlightedTextColourId, sk.lcdText);
+        setColour (juce::CaretComponent::caretColourId, sk.lcdText);
+        setColour (juce::ComboBox::backgroundColourId, sk.lcd);
+        setColour (juce::ComboBox::textColourId, sk.lcdText);
+        setColour (juce::ComboBox::outlineColourId, sk.panelEdge);
+        setColour (juce::ComboBox::arrowColourId, sk.lcdText.withAlpha (0.6f));
+        setColour (juce::PopupMenu::backgroundColourId, sk.panel);
+        setColour (juce::PopupMenu::textColourId, sk.text);
+        setColour (juce::PopupMenu::highlightedBackgroundColourId, sk.cut);
         setColour (juce::PopupMenu::highlightedTextColourId, juce::Colours::black);
-        setColour (juce::TextButton::buttonColourId, col::panel);
-        setColour (juce::TextButton::buttonOnColourId, col::cut);
-        setColour (juce::TextButton::textColourOffId, col::text);
+        setColour (juce::TextButton::buttonColourId, sk.panel);
+        setColour (juce::TextButton::buttonOnColourId, sk.cut);
+        setColour (juce::TextButton::textColourOffId, sk.buttonText);
         setColour (juce::TextButton::textColourOnId, juce::Colours::black);
-        setColour (juce::TooltipWindow::backgroundColourId, col::lcd);
-        setColour (juce::TooltipWindow::textColourId, col::text);
+        setColour (juce::TooltipWindow::backgroundColourId, sk.lcd);
+        setColour (juce::TooltipWindow::textColourId, sk.lcdText);
+        setColour (juce::TooltipWindow::outlineColourId, sk.panelEdge);
     }
 
     void drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, float pos,
@@ -90,7 +143,7 @@ public:
             const float a = startAngle + (endAngle - startAngle) * (float) i / 10.0f;
             const bool major = (i % 5 == 0);
             const float r1 = rSkirt + rScale * 0.06f, r2 = rSkirt + rScale * (major ? 0.20f : 0.13f);
-            g.setColour (col::text.withAlpha (enabled ? (major ? 0.9f : 0.5f) : 0.2f));
+            g.setColour (sk.text.withAlpha (enabled ? (major ? 0.9f : 0.5f) : 0.2f));
             g.drawLine (c.x + r1 * std::sin (a), c.y - r1 * std::cos (a),
                         c.x + r2 * std::sin (a), c.y - r2 * std::cos (a), major ? 1.6f : 1.0f);
         }
@@ -104,7 +157,7 @@ public:
             Path arc;
             const float ra = rSkirt + rScale * 0.02f;
             arc.addCentredArc (c.x, c.y, ra, ra, 0.0f, jmin (a0, a1), jmax (a0, a1), true);
-            const auto accent = s.getProperties().getWithDefault ("accent", "cut").toString() == "boost" ? col::boost : col::cut;
+            const auto accent = s.getProperties().getWithDefault ("accent", "cut").toString() == "boost" ? sk.boost : sk.cut;
             g.setColour (accent.withAlpha (enabled ? 0.95f : 0.25f));
             g.strokePath (arc, PathStrokeType (2.2f, PathStrokeType::curved, PathStrokeType::rounded));
         }
@@ -114,7 +167,7 @@ public:
         g.fillEllipse (Rectangle<float> (rSkirt * 2.0f, rSkirt * 2.0f).withCentre (c.translated (0, rSkirt * 0.08f)));
 
         // knurled skirt
-        g.setGradientFill (ColourGradient (Colour (0xff3a3b3e), c.x, c.y - rSkirt, Colour (0xff09090a), c.x, c.y + rSkirt, false));
+        g.setGradientFill (ColourGradient (sk.knobSkirtTop, c.x, c.y - rSkirt, sk.knobSkirtBottom, c.x, c.y + rSkirt, false));
         g.fillEllipse (Rectangle<float> (rSkirt * 2.0f, rSkirt * 2.0f).withCentre (c));
         g.setColour (Colour (0xff050505).withAlpha (0.8f));
         const int ridges = 36;
@@ -126,7 +179,7 @@ public:
         }
 
         // flat cap with a soft top light
-        g.setGradientFill (ColourGradient (Colour (0xff2e2f32), c.x, c.y - rCap, Colour (0xff121314), c.x, c.y + rCap, false));
+        g.setGradientFill (ColourGradient (sk.knobCapTop, c.x, c.y - rCap, sk.knobCapBottom, c.x, c.y + rCap, false));
         g.fillEllipse (Rectangle<float> (rCap * 2.0f, rCap * 2.0f).withCentre (c));
         g.setColour (Colours::white.withAlpha (0.07f));
         g.drawEllipse (Rectangle<float> (rCap * 2.0f, rCap * 2.0f).withCentre (c).reduced (0.5f), 1.0f);
@@ -135,7 +188,7 @@ public:
         const float a = startAngle + (endAngle - startAngle) * pos;
         const Point<float> p1 (c.x + rCap * 0.25f * std::sin (a), c.y - rCap * 0.25f * std::cos (a));
         const Point<float> p2 (c.x + rSkirt * 0.96f * std::sin (a), c.y - rSkirt * 0.96f * std::cos (a));
-        g.setColour (enabled ? Colour (0xfff4f1e8) : col::dim);
+        g.setColour (enabled ? sk.knobPointer : sk.dim);
         g.drawLine (Line<float> (p1, p2), jmax (2.0f, size * 0.035f));
     }
 
@@ -144,9 +197,9 @@ public:
         auto* l = LookAndFeel_V4::createSliderTextBox (s);
         l->setFont (monoFont (14.0f));
         l->setJustificationType (juce::Justification::centred);
-        l->setColour (juce::Label::backgroundColourId, col::lcd);
-        l->setColour (juce::Label::outlineColourId, col::panelEdge);
-        l->setColour (juce::Label::textColourId, col::lcdText);
+        l->setColour (juce::Label::backgroundColourId, sk.lcd);
+        l->setColour (juce::Label::outlineColourId, sk.panelEdge);
+        l->setColour (juce::Label::textColourId, sk.lcdText);
         return l;
     }
 
@@ -155,9 +208,9 @@ public:
         auto r = b.getLocalBounds().toFloat().reduced (0.5f);
         const bool on = b.getToggleState();
         auto accent = b.findColour (juce::TextButton::buttonOnColourId);
-        g.setColour (on ? accent : (over ? col::panelEdge : col::lcd));
+        g.setColour (on ? accent : (over ? sk.panelEdge : sk.button));
         g.fillRoundedRectangle (r, 3.0f);
-        g.setColour (on ? accent.brighter (0.3f) : col::panelEdge.brighter (down ? 0.4f : 0.15f));
+        g.setColour (on ? accent.brighter (0.3f) : sk.panelEdge.brighter (down ? 0.4f : 0.15f));
         g.drawRoundedRectangle (r, 3.0f, 1.0f);
     }
 
@@ -174,5 +227,16 @@ public:
             return f.isBold() ? Fonts::get().bold : Fonts::get().regular;
         return LookAndFeel_V4::getTypefaceForFont (f);
     }
+
+private:
+    Skin sk;
 };
+
+/** The skin of the LookAndFeel a component is drawn with. */
+inline const Skin& skinOf (const juce::Component& c)
+{
+    if (auto* l = dynamic_cast<const LookAndFeel*> (&c.getLookAndFeel()))
+        return l->skin();
+    return skins().front();
+}
 } // namespace ui

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(Transcend VERSION 1.0.0 LANGUAGES C CXX)
+project(Transcend VERSION 1.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -69,6 +69,29 @@ target_sources(Transcend PRIVATE
 
 target_include_directories(Transcend PRIVATE Source)
 
+# Many Intel CPUs from 2015-2020 (Skylake family) slow down tight loops whose jumps cross a
+# 32-byte boundary ("JCC erratum"). The DSP loops then run up to ~50% slower depending on
+# unrelated code layout. Aligning branches costs nothing elsewhere. Not applied to macOS
+# universal builds (one compile for arm64 + x86_64); Apple Silicon isn't affected.
+option(TRANSCEND_JCC_MITIGATION "Align branches against the Intel JCC erratum (x86 Windows/Linux)" ON)
+set(TRANSCEND_IS_X86 FALSE)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i.86|x86)$")
+    set(TRANSCEND_IS_X86 TRUE)
+endif()
+function(transcend_jcc target)
+    if(NOT TRANSCEND_JCC_MITIGATION OR NOT TRANSCEND_IS_X86 OR APPLE)
+        return()
+    endif()
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /QIntel-jcc-erratum)
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(${target} PRIVATE -mbranches-within-32B-boundaries)
+    elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        target_compile_options(${target} PRIVATE -Wa,-mbranches-within-32B-boundaries)
+    endif()
+endfunction()
+transcend_jcc(Transcend)
+
 target_compile_definitions(Transcend PUBLIC
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
@@ -94,6 +117,7 @@ if(TRANSCEND_TESTS)
         Source/PluginEditor.cpp
         Source/gui/Display.cpp)
     target_include_directories(TranscendTests PRIVATE Source)
+    transcend_jcc(TranscendTests)
     target_compile_definitions(TranscendTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
     target_link_libraries(TranscendTests PRIVATE TranscendFonts juce::juce_audio_utils juce::juce_dsp
         PUBLIC juce::juce_recommended_config_flags)

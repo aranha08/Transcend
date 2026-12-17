@@ -29,24 +29,38 @@ inline float smoothstep (float e0, float e1, float x) noexcept
 }
 
 //==============================================================================
-enum class Mode : int { Cut = 0, Boost = 1, Both = 2 };
+enum class Mode : int { Cut = 0, Boost = 1 };
 
 /** How a detected transient is turned into gain for one point (node / band / spectrum). */
 struct Shape
 {
     Mode mode = Mode::Cut;
-    float cutDb = 6.0f;   // maximum attenuation applied to strong transients
-    float boostDb = 6.0f; // maximum emphasis applied to transients
+    float cutDb = 6.0f;   // maximum attenuation applied to transients (Cut mode)
+    float boostDb = 6.0f; // maximum emphasis applied to transients (Boost mode)
+};
+
+/** Detector timing for one point. Each node / band can follow the global values or use its own. */
+struct Dynamics
+{
+    float speedMs = 25.0f;     // how long a transient is treated
+    float sensitivity = 0.55f; // 0..1, how readily onsets are detected
+};
+
+/** One node: a dynamic bell in the Nodes engine, a weighted region in the Spectral engine. */
+struct NodeParams
+{
+    bool on = false;      // placed and active (the processor resolves both switches)
+    float freq = 1000.0f;
+    float q = 1.0f;
+    Shape shape;
+    Dynamics dyn;         // this node's speed / sensitivity (the processor resolves global linking)
 };
 
 /**
     Maps "transient excess" (dB above the sensitivity threshold) to a gain in dB.
 
-    Cut   : strong transients are attenuated, up to -cutDb.
+    Cut   : transients are attenuated, up to -cutDb.
     Boost : transients are emphasised, up to +boostDb.
-    Both  : a transient leveller. Soft transients are lifted by up to +boostDb,
-            strong ones (excess above ~6 dB, fully by ~18 dB) are pulled down by
-            up to -cutDb, which evens out the attack of a performance.
 */
 inline float transientGainDb (float excessDb, const Shape& s) noexcept
 {
@@ -54,22 +68,11 @@ inline float transientGainDb (float excessDb, const Shape& s) noexcept
         return 0.0f;
 
     const float lo = 1.0f - std::exp (-excessDb * 0.25f);
-
-    switch (s.mode)
-    {
-        case Mode::Cut:   return -s.cutDb * lo;
-        case Mode::Boost: return s.boostDb * lo;
-        case Mode::Both:
-        default:
-        {
-            const float hi = smoothstep (6.0f, 18.0f, excessDb);
-            return s.boostDb * lo * (1.0f - hi) - s.cutDb * hi;
-        }
-    }
+    return s.mode == Mode::Boost ? s.boostDb * lo : -s.cutDb * lo;
 }
 
 //==============================================================================
-/** Coefficients shared by all detectors of an engine. */
+/** Detector coefficients (one set per node / band, or one shared set for the spectral engine). */
 struct DetectorSettings
 {
     float fastAtt = 0, fastRel = 0, slowAtt = 0, slowRel = 0;
@@ -87,8 +90,13 @@ struct DetectorSettings
         thresholdDb = 1.0f + (1.0f - std::clamp (sensitivity, 0.0f, 1.0f)) * 11.0f;
         gate = gatePower;
     }
+
+    /** Called once per block per node / band: a handful of exp() calls, cheaper than caching them.
+        (A cached variant measured ~50% slower at 8x oversampling: extra state in this hot struct.) */
+    void update (double rate, const Dynamics& d) noexcept { set (rate, d.speedMs, d.sensitivity); }
 };
 
+//==============================================================================
 /**
     Differential-envelope transient detector working on signal power.
     A fast follower tracks the attack, a slow follower tracks the body; the
@@ -243,13 +251,24 @@ struct DelayLine
     inline void advance() noexcept { pos = (pos + 1) & (size - 1); }
 };
 
-/** Approximate magnitude (dB) of a bell for drawing: shared by GUI. */
-inline float bellDisplayDb (float f, float f0, float q, float gainDb) noexcept
+/**
+    How strongly a node at f0 with quality q acts at frequency f (0..1): a smooth bell
+    on a log-frequency axis whose half-height width equals the bell bandwidth for that Q.
+    The Spectral engine weights its per-bin processing with it, and the GUI draws it,
+    so the display shows exactly what is applied.
+*/
+inline float nodeWeight (float f, float f0, float q) noexcept
 {
     const float bwOct = 2.0f / std::log (2.0f) * std::asinh (1.0f / (2.0f * std::max (0.05f, q)));
     const float sigma = std::max (0.02f, bwOct / 2.3548f);
-    const float x = std::log2 (f / f0) / sigma;
-    return gainDb * std::exp (-0.5f * x * x);
+    const float x = std::log2 (std::max (1.0f, f) / std::max (1.0f, f0)) / sigma;
+    return std::exp (-0.5f * x * x);
+}
+
+/** Approximate magnitude (dB) of a bell for drawing: shared by GUI. */
+inline float bellDisplayDb (float f, float f0, float q, float gainDb) noexcept
+{
+    return gainDb * nodeWeight (f, f0, q);
 }
 
 } // namespace tr

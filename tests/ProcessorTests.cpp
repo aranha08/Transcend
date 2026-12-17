@@ -2,6 +2,33 @@
 #include "../Source/PluginProcessor.h"
 
 #include <cstdio>
+#include <functional>
+
+/** Profiling helper: run one CPU benchmark case only (engine, oversampling index), see DspTests main(). */
+void runBenchOnly (int engine, int os)
+{
+    using namespace juce;
+    TranscendProcessor p;
+    auto set = [&] (const String& id, float v) { auto* prm = p.apvts.getParameter (id); prm->setValueNotifyingHost (prm->convertTo0to1 (v)); };
+    set (pid::engine, (float) engine);
+    set (pid::oversampling, (float) os);
+    set (pid::numBands, 6.0f);
+    for (int i = 0; i < pid::numNodes; ++i) set (pid::node (i, "on"), 1.0f);
+    p.setPlayConfigDetails (2, 2, 48000.0, 512);
+    p.prepareToPlay (48000.0, 512);
+    AudioBuffer<float> b (2, 512);
+    Random r (1);
+    MidiBuffer m;
+    const int blocks = 48000 * 2 / 512;
+    const auto t0 = Time::getMillisecondCounterHiRes();
+    for (int k = 0; k < blocks; ++k)
+    {
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < 512; ++i) b.setSample (c, i, r.nextFloat() * 0.2f - 0.1f);
+        p.processBlock (b, m);
+    }
+    std::printf ("%.1f %% of one core\n", 100.0 * (Time::getMillisecondCounterHiRes() - t0) / (blocks * 512.0 / 48.0));
+}
 
 int runProcessorTests()
 {
@@ -107,9 +134,16 @@ int runProcessorTests()
 
     // ---- CPU: real-time factor (informational)
     std::printf ("CPU (stereo, 48 kHz, 512-sample blocks; %% of one core)\n");
-    auto bench = [&] (const String& label, int engine, int os, int res)
+    auto bench = [&] (const String& label, int engine, int os, int res, bool specNodes = false)
     {
         TranscendProcessor p;
+        for (int i = 0; specNodes && i < pid::numNodes; ++i)
+        {
+            set (p, pid::snode (i, "on"), 1.0f);
+            set (p, pid::snode (i, "freq"), 100.0f * std::pow (1.9f, (float) i));
+            set (p, pid::snode (i, "link"), 0.0f);
+            set (p, pid::snode (i, "speed"), 10.0f + 20.0f * (float) i);
+        }
         set (p, pid::engine, (float) engine);
         set (p, pid::oversampling, (float) os);
         set (p, pid::resolution, (float) res);
@@ -129,10 +163,12 @@ int runProcessorTests()
             p.processBlock (b, m);
         }
         const double ms = Time::getMillisecondCounterHiRes() - t0;
-        std::printf ("  %-34s %5.1f %%\n", label.toRawUTF8(), 100.0 * ms / (blocks * 512.0 / 48.0));
+        std::printf ("  %-42s %5.1f %%\n", label.toRawUTF8(), 100.0 * ms / (blocks * 512.0 / 48.0));
     };
     bench ("Spectral, FFT 1024", 0, 0, 2);
     bench ("Spectral, FFT 4096", 0, 0, 4);
+    bench ("Spectral, 8 nodes (own speeds), FFT 1024", 0, 0, 2, true);
+    bench ("Spectral, 8 nodes (own speeds), FFT 4096", 0, 0, 4, true);
     bench ("Nodes, 8 nodes, 1x", 1, 0, 2);
     bench ("Nodes, 8 nodes, 8x", 1, 3, 2);
     bench ("Multiband, 6 bands, 1x", 2, 0, 2);
@@ -141,6 +177,151 @@ int runProcessorTests()
     double e; int lat;
     runCase (1, 2, 100.0f, true, true, e, lat);
     check (e < -70.0, "Delta with zero amounts is silent: " + String (e, 1) + " dB");
+
+    // ---- per node / band dynamics: linked follows global, unlinked uses its own values
+    std::printf ("Per node / band dynamics\n");
+    auto render = [&] (int engine, std::function<void (TranscendProcessor&)> setup)
+    {
+        TranscendProcessor p;
+        set (p, pid::engine, (float) engine);
+        set (p, pid::oversampling, 0.0f);
+        setup (p);
+        p.setPlayConfigDetails (2, 2, fs, block);
+        p.prepareToPlay (fs, block);
+        AudioBuffer<float> b (2, total);
+        Random r (5);
+        for (int i = 0; i < total; ++i) // noise bursts every 250 ms over a quiet bed
+        {
+            const int k = i % 12000;
+            const float v = (r.nextFloat() - 0.5f) * (k < 3000 ? 0.8f * std::exp (-(float) k / 600.0f) : 0.0f) + 0.02f * std::sin ((float) i * 0.05f);
+            b.setSample (0, i, v);
+            b.setSample (1, i, v);
+        }
+        MidiBuffer m;
+        for (int s = 0; s < total; s += block)
+        {
+            AudioBuffer<float> sub (b.getArrayOfWritePointers(), 2, s, block);
+            p.processBlock (sub, m);
+        }
+        return b;
+    };
+    auto diffDb = [] (const AudioBuffer<float>& a, const AudioBuffer<float>& b)
+    {
+        double e = 0;
+        for (int i = 0; i < a.getNumSamples(); ++i) e = std::max (e, (double) std::abs (a.getSample (0, i) - b.getSample (0, i)));
+        return 20.0 * std::log10 (e + 1e-30);
+    };
+    for (int engine : { (int) pid::nodes, (int) pid::multiband })
+    {
+        auto pt = [engine] (int i, const char* n) { return engine == pid::nodes ? pid::node (i, n) : pid::band (i, n); };
+        const String what = engine == pid::nodes ? "Node" : "Band";
+        const int k = engine == pid::nodes ? 0 : 1; // on by default, with a non-zero amount
+        auto linked = render (engine, [] (TranscendProcessor&) {});
+        auto ownSame = render (engine, [&, k] (TranscendProcessor& p)
+                               { set (p, pt (k, "link"), 0.0f); set (p, pt (k, "speed"), 25.0f); set (p, pt (k, "sens"), 55.0f); });
+        auto ownSlow = render (engine, [&, k] (TranscendProcessor& p)
+                               { set (p, pt (k, "link"), 0.0f); set (p, pt (k, "speed"), 200.0f); });
+        auto linkedIgnoresOwn = render (engine, [&, k] (TranscendProcessor& p) { set (p, pt (k, "speed"), 200.0f); });
+        auto unlinkedIgnoresGlobal = render (engine, [&] (TranscendProcessor& p)
+        {
+            for (int i = 0; i < 8; ++i)
+            {
+                if (engine == pid::multiband && i >= pid::maxBands) break;
+                set (p, pt (i, "link"), 0.0f);
+                set (p, pt (i, "speed"), 25.0f);
+                set (p, pt (i, "sens"), 55.0f);
+            }
+            set (p, pid::speed, 200.0f);
+            set (p, pid::sens, 10.0f);
+        });
+        check (diffDb (linked, ownSame) < -200.0, what + " unlinked with the global values = linked (bit-exact)");
+        check (diffDb (linked, ownSlow) > -80.0, what + " unlinked with its own speed changes the sound: " + String (diffDb (linked, ownSlow), 1) + " dB");
+        check (diffDb (linked, linkedIgnoresOwn) < -200.0, what + " linked ignores its own speed");
+        check (diffDb (linked, unlinkedIgnoresGlobal) < -200.0, what + "s unlinked ignore the global speed / sensitivity");
+    }
+
+    // ---- bypassed (placed but not active) nodes are exactly like absent ones
+    for (int engine : { (int) pid::nodes, (int) pid::spectral })
+    {
+        auto id = [engine] (int i, const char* n) { return engine == pid::spectral ? pid::snode (i, n) : pid::node (i, n); };
+        const String what = engine == pid::spectral ? "Spectral" : "Nodes";
+        auto absent = render (engine, [&] (TranscendProcessor& p) { set (p, id (2, "on"), 0.0f); set (p, id (3, "on"), 1.0f); });
+        auto bypassed = render (engine, [&] (TranscendProcessor& p)
+                                { set (p, id (2, "on"), 1.0f); set (p, id (2, "active"), 0.0f); set (p, id (2, "cut"), 24.0f); set (p, id (3, "on"), 1.0f); });
+        auto activeNode = render (engine, [&] (TranscendProcessor& p)
+                                  { set (p, id (2, "on"), 1.0f); set (p, id (2, "cut"), 24.0f); set (p, id (3, "on"), 1.0f); });
+        check (diffDb (absent, bypassed) < -200.0, what + ": a bypassed node = no node (bit-exact)");
+        check (diffDb (absent, activeNode) > -80.0, what + ": the same node active changes the sound: " + String (diffDb (absent, activeNode), 1) + " dB");
+    }
+    {
+        // Spectral without nodes behaves exactly as before; the range can be bypassed
+        auto def = render (pid::spectral, [] (TranscendProcessor&) {});
+        auto rangeOff = render (pid::spectral, [&] (TranscendProcessor& p) { set (p, pid::specOn, 0.0f); });
+        auto rangeZero = render (pid::spectral, [&] (TranscendProcessor& p) { set (p, pid::cut, 0.0f); });
+        check (diffDb (def, rangeOff) > -80.0, "Spectral: bypassing the range changes the sound");
+        check (diffDb (rangeOff, rangeZero) < -200.0, "Spectral: range bypassed = range at 0 dB (bit-exact)");
+    }
+
+    // ---- sessions saved with the removed "Both" mode still load
+    {
+        TranscendProcessor p;
+        auto state = p.apvts.copyState();
+        for (auto child : state)
+            if (child.getProperty ("id").toString() == pid::node (0, "mode"))
+                child.setProperty ("value", 2.0f, nullptr);
+        MemoryBlock mb;
+        if (auto xml = state.createXml()) p.copyXmlToBinary (*xml, mb);
+        TranscendProcessor q;
+        q.setStateInformation (mb.getData(), (int) mb.getSize());
+        const float v = q.apvts.getRawParameterValue (pid::node (0, "mode"))->load();
+        check (v == 0.0f || v == 1.0f, "old session with mode \"Both\" loads as a valid mode (" + String (v) + ")");
+    }
+
+    // ---- undo / redo
+    std::printf ("Undo / redo\n");
+    {
+        TranscendProcessor p;
+        auto* freq = p.apvts.getParameter (pid::node (0, "freq"));
+        auto* q = p.apvts.getParameter (pid::node (0, "q"));
+        auto gesture = [] (RangedAudioParameter* prm, float v)
+        {
+            prm->beginChangeGesture();
+            prm->setValueNotifyingHost (prm->convertTo0to1 (v));
+            prm->endChangeGesture();
+        };
+        auto val = [] (RangedAudioParameter* prm) { return prm->convertFrom0to1 (prm->getValue()); };
+        const float f0 = val (freq);
+
+        gesture (freq, 1000.0f);
+        Thread::sleep (700); // separate steps
+        gesture (freq, 2000.0f);
+        check (p.undo.canUndo() && ! p.undo.canRedo(), "edits are recorded");
+        p.undo.undo();
+        check (std::abs (val (freq) - 1000.0f) < 0.5f, "undo restores the previous value (" + String (val (freq)) + ")");
+        p.undo.undo();
+        check (std::abs (val (freq) - f0) < 0.5f, "second undo restores the original value");
+        p.undo.redo();
+        p.undo.redo();
+        check (std::abs (val (freq) - 2000.0f) < 0.5f, "redo re-applies both edits");
+
+        Thread::sleep (700);
+        { UndoHistory::Group g (p.undo, "Two at once"); gesture (freq, 300.0f); gesture (q, 4.0f); }
+        p.undo.undo();
+        check (std::abs (val (freq) - 2000.0f) < 0.5f && std::abs (val (q) - 1.0f) < 0.01f, "a group undoes as one step");
+        p.undo.redo();
+
+        Thread::sleep (700);
+        for (float v : { 5.0f, 6.0f, 7.0f }) gesture (q, v); // quick repeats (mouse wheel)
+        p.undo.undo();
+        check (std::abs (val (q) - 4.0f) < 0.01f, "quick repeats on one control merge into one step");
+        p.undo.redo();
+
+        // automation playback (no gesture) is not recorded
+        Thread::sleep (700);
+        freq->setValueNotifyingHost (freq->convertTo0to1 (5000.0f));
+        p.undo.undo();
+        check (std::abs (val (q) - 4.0f) < 0.01f, "automation is not recorded: undo skips it and reverts the last UI edit");
+    }
 
     return failures;
 }
