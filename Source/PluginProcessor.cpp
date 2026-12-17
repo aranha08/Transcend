@@ -23,8 +23,7 @@ TranscendProcessor::TranscendProcessor()
             const int k = (int) i;
             set.on[i] = g (id (k, "on"));       set.active[i] = g (id (k, "active"));
             set.freq[i] = g (id (k, "freq"));   set.q[i] = g (id (k, "q"));
-            set.aMode[i] = g (id (k, "aMode")); set.aGain[i] = g (id (k, "aGain"));
-            set.sMode[i] = g (id (k, "sMode")); set.sGain[i] = g (id (k, "sGain"));
+            set.gain[i] = g (id (k, "gain"));
             set.link[i] = g (id (k, "link"));   set.att[i] = g (id (k, "att"));
             set.rel[i] = g (id (k, "rel"));     set.thr[i] = g (id (k, "thr"));
             set.adapt[i] = g (id (k, "adapt"));
@@ -108,8 +107,7 @@ tr::NodeParams TranscendProcessor::nodeParams (const Cached::NodeSet& set, int i
     p.on = v (set.on[k]) > 0.5f && v (set.active[k]) > 0.5f; // placed and not bypassed
     p.freq = v (set.freq[k]);
     p.q = v (set.q[k]);
-    p.attackDb = v (set.aGain[k]) * (v (set.aMode[k]) > 0.5f ? 1.0f : -1.0f);
-    p.sustainDb = v (set.sGain[k]) * (v (set.sMode[k]) > 0.5f ? 1.0f : -1.0f);
+    p.gainDb = v (set.gain[k]);
     // a linked node follows the global attack / release, threshold and adapt
     p.dyn = v (set.link[k]) > 0.5f ? global
                                    : tr::Dynamics { v (set.att[k]), v (set.rel[k]), v (set.thr[k]), v (set.adapt[k]) * 0.01f };
@@ -332,8 +330,7 @@ void TranscendProcessor::migrateState (juce::ValueTree& state)
         auto id = [i] (const char* p) { return pid::node (i, p); };
         if (! has (id ("mode"))) continue;
         const bool boost = old[id ("mode")] >= 1.0f; // 1.0 "Both" (2) becomes Boost
-        put (id ("aMode"), boost ? 1.0f : 0.0f);
-        put (id ("aGain"), boost ? get (id ("boost"), 0.0f) : get (id ("cut"), 0.0f));
+        put (id ("gain"), boost ? get (id ("boost"), 0.0f) : -get (id ("cut"), 0.0f));
         if (has (id ("speed"))) put (id ("rel"), relFromSpeed (old[id ("speed")]));
         if (has (id ("sens"))) put (id ("thr"), thrFromSens (old[id ("sens")]));
     }

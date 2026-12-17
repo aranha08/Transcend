@@ -67,7 +67,8 @@ inline juce::NormalisableRange<float> freqRange()
 /** Parameter ranges shared by the layout and the GUI. */
 namespace ranges
 {
-inline juce::NormalisableRange<float> gain() { return { 0.0f, 24.0f, 0.0f, 0.6f }; }
+/** A node's gain: its height on the display. + boosts transients, - cuts them. */
+inline juce::NormalisableRange<float> gain() { return { -24.0f, 24.0f }; }
 inline juce::NormalisableRange<float> attack() { return { 0.05f, 100.0f, 0.0f, 0.3f }; }
 inline juce::NormalisableRange<float> release() { return { 5.0f, 1000.0f, 0.0f, 0.35f }; }
 // dB above the body; below 0 the threshold reaches into the body. 0.1 dB grid.
@@ -97,7 +98,6 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
     auto bo = [&] (const String& id, const String& name, bool def)
     { p.push_back (std::make_unique<AudioParameterBool> (ParameterID { id, 1 }, name, def)); };
 
-    auto dbText = [] (float v) { return juce::String (v, 1) + " dB"; };
     auto thrText = [] (float v) { return fmt::db (v); };
 
     // ---- global (the defaults are neutral: no node is placed, so a fresh instance changes nothing)
@@ -115,7 +115,7 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
     ch (pid::resolution, "FFT Size", pid::resNames, 2);
 
     // ---- nodes: "on" = placed, "active" = processes (off = bypassed, keeps its settings).
-    // A new node is neutral (0 dB): it processes nothing until a gain is turned up.
+    // A new node is neutral (0 dB): it processes nothing until it is moved up (boost) or down (cut).
     auto nodeSet = [&] (std::function<String (int, const char*)> id, const String& prefix, const float* freqs, bool spectral)
     {
         for (int i = 0; i < pid::numNodes; ++i)
@@ -125,10 +125,7 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
             bo (id (i, "active"), n + "Active", true);
             fl (id (i, "freq"), n + "Freq", freqRange(), freqs[i], fmt::hz, fmt::parseHz);
             fl (id (i, "q"), n + "Q", { 0.2f, 18.0f, 0.0f, 0.4f }, 1.0f, [] (float v) { return String (v, 2); });
-            ch (id (i, "aMode"), n + "Attack Mode", pid::modeNames, 0);
-            fl (id (i, "aGain"), n + "Attack", ranges::gain(), 0.0f, dbText);
-            ch (id (i, "sMode"), n + "Sustain Mode", pid::modeNames, 0);
-            fl (id (i, "sGain"), n + "Sustain", ranges::gain(), 0.0f, dbText);
+            fl (id (i, "gain"), n + "Gain", ranges::gain(), 0.0f, fmt::db, [] (const String& t) { return t.retainCharacters ("0123456789.-+").getFloatValue(); });
             // "link" on = attack / release time, threshold and adapt follow the global values
             bo (id (i, "link"), n + "Link Dynamics", true);
             fl (id (i, "att"), n + "Attack Time", ranges::attack(), ranges::attackDefault, fmt::ms);

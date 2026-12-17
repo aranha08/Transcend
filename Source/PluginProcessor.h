@@ -102,7 +102,7 @@ private:
         /** One set of node parameters (the Nodes engine's or the Spectral engine's). */
         struct NodeSet
         {
-            std::array<std::atomic<float>*, pid::numNodes> on, active, freq, q, aMode, aGain, sMode, sGain,
+            std::array<std::atomic<float>*, pid::numNodes> on, active, freq, q, gain,
                 link, att, rel, thr, adapt, det, focus;
         };
         NodeSet n, sn;

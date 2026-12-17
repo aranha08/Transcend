@@ -1,17 +1,17 @@
 // Transcend - "Spectral" engine: STFT transient processing per FFT bin.
 //
 // 8x overlap, Hann analysis + synthesis windows (perfect reconstruction).
-// Every bin has its own detector (DspCore.h): rise above its body (transient)
-// and decay (sustain / tail). Two detector types per node:
+// Every bin has its own detector (DspCore.h): its rise above its body (transient).
+// Two detector types per node:
 //   Level : the bin's rise above its own body.
 //   Flux  : spectral-flux style, the bin's rise above the body of itself AND its
 //           neighbours (max filter across frequency, as in SuperFlux), so partials
 //           that glide or wobble (vibrato, pitch bends) don't count as transients.
-// Rise and decay are smoothed across neighbouring bins to avoid "musical noise".
+// The rise is smoothed across neighbouring bins to avoid "musical noise".
 //
 // Processing happens only inside NODES (up to 8). Each node shapes a smooth
-// bell-shaped region (frequency, Q) with its own attack / sustain gains, attack /
-// release times, threshold (plus Adapt) and Focus: from every bin deciding for
+// bell-shaped region (frequency, Q) with its own gain (+ boost / - cut transients),
+// attack / release times, threshold (plus Adapt) and Focus: from every bin deciding for
 // itself (0) to the whole region reacting as one (1, using the energy-weighted
 // rise of the region). Overlapping nodes blend by weight. Bins outside every node
 // pass through at exactly unity gain: with no nodes the engine is a pure delay.
@@ -57,14 +57,13 @@ public:
         }
         window.assign (maxN, 0.0f);
         dets.assign (maxBins, PointDetector {});
-        for (auto* v : { &power, &riseL, &riseF, &decay, &tmp, &acc, &wsum })
+        for (auto* v : { &power, &riseL, &riseF, &tmp, &acc, &wsum })
             v->assign (maxBins, 0.0f);
         gainLin.assign (maxBins, 1.0f);
         for (auto& n : nodes)
         {
             n.w.assign (maxBins, 0.0f);
-            n.gA.assign (maxBins, 0.0f);
-            n.gS.assign (maxBins, 0.0f);
+            n.g.assign (maxBins, 0.0f);
         }
         configure (order);
     }
@@ -132,7 +131,7 @@ private:
         Shaper sh;
         ScopeFeed feed;
         std::vector<float> w; // weight per bin, 0..1
-        std::vector<float> gA, gS; // attack / sustain gain states (dB) per bin
+        std::vector<float> g; // gain state (dB) per bin
         int k0 = 0, k1 = -1, centre = 0;
         float fade = 0.0f;
         bool snap = true, wDirty = true, gClear = true;
@@ -176,8 +175,7 @@ private:
             n.snap = n.wDirty = true;
             n.sh.reset();
             n.sh.setTimes (n.p.dyn, frameRate);
-            std::fill (n.gA.begin(), n.gA.end(), 0.0f);
-            std::fill (n.gS.begin(), n.gS.end(), 0.0f);
+            std::fill (n.g.begin(), n.g.end(), 0.0f);
         }
     }
 
@@ -244,14 +242,12 @@ private:
         {
             const auto& d = dets[(size_t) k];
             riseL[(size_t) k] = d.rise;
-            decay[(size_t) k] = d.decay;
             // flux: rise above the body of this bin and its neighbours (vibrato / glides don't count)
             const float ref = std::max ({ d.bodyDb, dets[(size_t) std::max (0, k - 1)].bodyDb, dets[(size_t) std::min (bins - 1, k + 1)].bodyDb });
             riseF[(size_t) k] = d.ef < coefs.gate ? 0.0f : std::max (0.0f, d.fDb - ref);
         }
         smoothAcross (riseL, tmp, bins);
         smoothAcross (riseF, tmp, bins);
-        smoothAcross (decay, tmp, bins);
 
         // --- nodes
         std::fill (acc.begin(), acc.begin() + bins, 0.0f);
@@ -265,19 +261,19 @@ private:
 
             const auto& rise = n.p.detector == DetectorType::Flux ? riseF : riseL;
 
-            // whole-region detection: energy-weighted rise / decay (also drives Adapt and the scope)
-            float e = 0.0f, er = 0.0f, ed = 0.0f;
+            // whole-region detection: energy-weighted rise (also drives Adapt and the scope)
+            float e = 0.0f, er = 0.0f;
             for (int k = n.k0; k <= n.k1; ++k)
             {
                 const float we = n.w[(size_t) k] * power[(size_t) k];
-                e += we; er += we * rise[(size_t) k]; ed += we * decay[(size_t) k];
+                e += we; er += we * rise[(size_t) k];
             }
-            const float nodeRise = e > 0.0f ? er / e : 0.0f, nodeDecay = e > 0.0f ? ed / e : 0.0f;
+            const float nodeRise = e > 0.0f ? er / e : 0.0f;
             n.sh.updateThreshold (nodeRise, n.p.dyn, coefs);
 
             if (n.fade <= 0.0f)
             {
-                if (! n.gClear) { std::fill (n.gA.begin(), n.gA.end(), 0.0f); std::fill (n.gS.begin(), n.gS.end(), 0.0f); n.gClear = true; }
+                if (! n.gClear) { std::fill (n.g.begin(), n.g.end(), 0.0f); n.gClear = true; }
                 n.feed.add (scope[i], nodeRise, n.sh.effThr, 0.0f, frameSec);
                 continue;
             }
@@ -287,13 +283,12 @@ private:
             for (int k = n.k0; k <= n.k1; ++k)
             {
                 const float r = rise[(size_t) k] + (nodeRise - rise[(size_t) k]) * f;
-                const float d = decay[(size_t) k] + (nodeDecay - decay[(size_t) k]) * f;
-                const float g = n.sh.step (n.gA[(size_t) k], n.gS[(size_t) k], r, d, n.p.attackDb, n.p.sustainDb, dets[(size_t) k].present);
+                const float g = n.sh.step (n.g[(size_t) k], r, n.p.gainDb, dets[(size_t) k].present);
                 const float ww = n.w[(size_t) k] * n.fade;
                 acc[(size_t) k] += ww * g;
                 wsum[(size_t) k] += ww;
             }
-            n.feed.add (scope[i], nodeRise, n.sh.effThr, (n.gA[(size_t) n.centre] + n.gS[(size_t) n.centre]) * n.fade, frameSec);
+            n.feed.add (scope[i], nodeRise, n.sh.effThr, n.g[(size_t) n.centre] * n.fade, frameSec);
         }
 
         // one node: its bell-shaped gain; overlapping nodes: their weighted average (never stacked)
@@ -341,6 +336,6 @@ private:
     std::vector<float> inRing[maxChannels], scRing[maxChannels], outAcc[maxChannels];
     std::vector<float> work[maxChannels], scWork[maxChannels];
     std::vector<PointDetector> dets;
-    std::vector<float> window, power, riseL, riseF, decay, tmp, acc, wsum, gainLin;
+    std::vector<float> window, power, riseL, riseF, tmp, acc, wsum, gainLin;
 };
 } // namespace tr

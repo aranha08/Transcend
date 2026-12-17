@@ -8,7 +8,8 @@
 /**
     The central analyser: input/output spectrum plus an engine-specific editor.
       Nodes and Spectral nodes:
-                 drag a handle to set its exact frequency (Shift = fine), wheel = Q,
+                 drag a handle left / right for its frequency and up / down for its gain
+                 (+ boosts transients, - cuts them; clicks into 0 dB; Shift = fine), wheel = Q,
                  double-click empty space = add a node, double-click a node = remove it,
                  Alt/Option-click a node or click the power icon on its label = bypass / activate,
                  right-click a node = menu (active, cut / boost, remove).
@@ -55,6 +56,8 @@ private:
     bool placed (int i) const { return pv (nid (i, "on")) > 0.5f; }
     bool active (int i) const { return pv (nid (i, "active")) > 0.5f; }
     bool labelShown (int i) const;
+    juce::Point<float> handlePos (int i) const;
+    float gainForY (float y) const;
     juce::Rectangle<float> labelBox (int i) const;
     juce::Rectangle<float> powerRect (int i) const { return labelBox (i).removeFromLeft (20.0f); }
     void toggleActive (int i);
@@ -92,5 +95,6 @@ private:
     std::array<float, pid::numNodes> bodyDisp {}; // the body level of each node's region, display dB
     juce::String dragParam;
     juce::Point<float> hoverPos;
-    float dragStartNorm = 0.0f, dragStartX = 0.0f;
+    float dragStartNorm = 0.0f, dragStartX = 0.0f, dragStartGain = 0.0f, dragStartGainY = 0.0f;
+    std::unique_ptr<UndoHistory::Group> dragGroup; // a node drag moves frequency and gain: one undo step
 };

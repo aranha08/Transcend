@@ -24,7 +24,7 @@ const String cmdKey = "Cmd";
 const String cmdKey = "Ctrl";
 #endif
 
-constexpr double gainSnap = 0.3, adaptSnap = 3.0; // click into 0 dB / 0 % when this close
+constexpr double adaptSnap = 3.0; // click into 0 % when this close
 } // namespace
 
 //==============================================================================
@@ -111,6 +111,34 @@ void Segment::resized()
     const int w = r.getWidth() / jmax (1, buttons.size());
     for (int i = 0; i < buttons.size(); ++i)
         buttons[i]->setBounds (i == buttons.size() - 1 ? r : r.removeFromLeft (w).withTrimmedRight (3));
+}
+
+//==============================================================================
+ValueBox::ValueBox()
+{
+    label.setEditable (true, true, false);
+    label.setJustificationType (Justification::centred);
+    label.setFont (monoFont (14.0f));
+    label.onTextChange = [this]
+    {
+        if (param != nullptr && att != nullptr)
+            att->setValueAsCompleteGesture (param->convertFrom0to1 (param->getValueForText (label.getText())));
+    };
+    addAndMakeVisible (label);
+}
+
+void ValueBox::bind (AudioProcessorValueTreeState& s, const String& id)
+{
+    att.reset();
+    param = s.getParameter (id);
+    if (param != nullptr)
+    {
+        att = std::make_unique<ParameterAttachment> (*param, [this] (float)
+        {
+            label.setText (param->getCurrentValueAsText(), dontSendNotification);
+        });
+        att->sendInitialUpdate();
+    }
 }
 
 //==============================================================================
@@ -236,20 +264,17 @@ TranscendEditor::TranscendEditor (TranscendProcessor& p) : AudioProcessorEditor 
     linkBtn.setClickingTogglesState (false);
     linkBtn.onClick = [this] { toggleLink(); };
     content.addAndMakeVisible (linkBtn);
-    for (auto [l, t] : { std::pair { &attackLabel, "ATTACK" }, std::pair { &sustainLabel, "SUSTAIN" }, std::pair { &detLabel, "DETECT" } })
+    for (auto [l, t] : { std::pair { &gainLabel, "GAIN" }, std::pair { &detLabel, "DETECT" } })
     {
         l->setText (t, dontSendNotification);
         l->setFont (panelFont (11.0f));
         l->setJustificationType (Justification::centredRight);
         content.addAndMakeVisible (l);
     }
-    content.addAndMakeVisible (attackMode);
-    content.addAndMakeVisible (sustainMode);
+    content.addAndMakeVisible (gainBox);
+    gainBox.label.setTooltip ("The node's gain: drag the node up to boost its transients, down to cut them. "
+                              "Or type an exact value here (0 = untouched).");
     content.addAndMakeVisible (detSel);
-    attackMode.buttons[0]->setTooltip ("Attack: cut the transient");
-    attackMode.buttons[1]->setTooltip ("Attack: boost the transient");
-    sustainMode.buttons[0]->setTooltip ("Sustain: cut the body after the transient");
-    sustainMode.buttons[1]->setTooltip ("Sustain: boost the body after the transient");
     detSel.buttons[0]->setTooltip ("Level: each bin's rise above its own body");
     detSel.buttons[1]->setTooltip ("Flux: rise above the body of the bin and its neighbours, so vibrato and pitch glides don't count");
 
@@ -352,14 +377,10 @@ void TranscendEditor::resized()
 
     pp.removeFromTop (8);
     auto row2 = pp.removeFromTop (26);
-    attackLabel.setBounds (row2.removeFromLeft (56));
+    gainLabel.setBounds (row2.removeFromLeft (44));
     row2.removeFromLeft (6);
-    attackMode.setBounds (row2.removeFromLeft (118));
-    row2.removeFromLeft (10);
-    sustainLabel.setBounds (row2.removeFromLeft (64));
-    row2.removeFromLeft (6);
-    sustainMode.setBounds (row2.removeFromLeft (118));
-    row2.removeFromLeft (10);
+    gainBox.setBounds (row2.removeFromLeft (100));
+    row2.removeFromLeft (24);
     detLabel.setBounds (row2.removeFromLeft (56));
     row2.removeFromLeft (6);
     detSel.setBounds (row2.removeFromLeft (118));
@@ -367,7 +388,7 @@ void TranscendEditor::resized()
     pp.removeFromTop (6);
     const int rowH = pp.getHeight() / 2;
     auto ra = pp.removeFromTop (rowH), rb = pp;
-    const int kw = ra.getWidth() / (int) rowA.size();
+    const int kw = ra.getWidth() / (int) rowB.size(); // rows share 4 columns
     for (auto& k : rowA) k.setBounds (ra.removeFromLeft (kw).reduced (3, 2));
     for (auto& k : rowB) k.setBounds (rb.removeFromLeft (kw).reduced (3, 2));
 
@@ -410,14 +431,12 @@ void TranscendEditor::applySkin (int index, bool rememberAsDefault)
     }
 
     // colours set directly on components (they override the LookAndFeel defaults)
-    for (auto* l : { &attackLabel, &sustainLabel, &detLabel })
+    for (auto* l : { &gainLabel, &detLabel })
         l->setColour (Label::textColourId, sk.dim);
+    gainBox.label.setColour (Label::backgroundColourId, sk.lcd);
+    gainBox.label.setColour (Label::textColourId, sk.lcdText);
+    gainBox.label.setColour (Label::outlineColourId, sk.panelEdge);
     deltaBtn.setColour (TextButton::buttonOnColourId, sk.boost);
-    for (auto* seg : { &attackMode, &sustainMode })
-    {
-        seg->buttons[0]->setColour (TextButton::buttonOnColourId, sk.cut);
-        seg->buttons[1]->setColour (TextButton::buttonOnColourId, sk.boost);
-    }
     linkBtn.setColour (TextButton::buttonOnColourId, sk.lcdText);
 
     sendLookAndFeelChange(); // rebuilds slider text boxes with the new colours
@@ -501,26 +520,17 @@ void TranscendEditor::rebuildPointPanel()
     detSel.setVisible (isSpec);
     pointTitle.setText (isSpec ? "SPECTRAL" : "NODE", dontSendNotification);
 
-    attackMode.bind (s, pointParam ("aMode"));
-    sustainMode.bind (s, pointParam ("sMode"));
+    gainBox.bind (s, pointParam ("gain"));
     if (isSpec) detSel.bind (s, pointParam ("det")); else detSel.unbind();
-
-    shownA = (int) s.getRawParameterValue (pointParam ("aMode"))->load();
-    shownS = (int) s.getRawParameterValue (pointParam ("sMode"))->load();
-    auto accent = [] (int mode) { return mode == (int) tr::Mode::Boost ? "boost" : "cut"; };
 
     rowA[0].bind (s, pointParam ("freq"), "Frequency");
     rowA[1].bind (s, pointParam ("q"), "Q / Width");
-    rowA[2].bind (s, pointParam ("aGain"), "Attack", accent (shownA), gainSnap);
-    rowA[3].bind (s, pointParam ("sGain"), "Sustain", accent (shownS), gainSnap);
     rowA[0].slider.setTooltip ("Type an exact value: e.g. 2500, 2.5k, 2.5 kHz");
     rowA[1].slider.setTooltip (isSpec ? "Width of the region this node shapes" : "Width of the bell");
-    rowA[2].slider.setTooltip ("How much the transient is cut or boosted (0 = untouched)");
-    rowA[3].slider.setTooltip ("How much the body after the transient is cut or boosted (0 = untouched). Steady sounds are never touched.");
     if (isSpec)
     {
-        rowA[4].bind (s, pointParam ("focus"), "Focus");
-        rowA[4].slider.setTooltip ("0 %: every frequency bin in the node decides for itself (most detailed). "
+        rowA[2].bind (s, pointParam ("focus"), "Focus");
+        rowA[2].slider.setTooltip ("0 %: every frequency bin in the node decides for itself (most detailed). "
                                    "100 %: the whole node reacts as one (cleanest, punchiest).");
     }
 
@@ -555,9 +565,7 @@ void TranscendEditor::timerCallback()
     // rebuild when anything the panel depends on changed (also after undo / redo / automation)
     bool rebuild = engine != shownEngine;
     if (! rebuild)
-        rebuild = (int) s.getRawParameterValue (pointParam ("aMode"))->load() != shownA
-               || (int) s.getRawParameterValue (pointParam ("sMode"))->load() != shownS
-               || (s.getRawParameterValue (pointParam ("link"))->load() > 0.5f ? 1 : 0) != shownLink;
+        rebuild = (s.getRawParameterValue (pointParam ("link"))->load() > 0.5f ? 1 : 0) != shownLink;
     if (rebuild)
         rebuildPointPanel();
 

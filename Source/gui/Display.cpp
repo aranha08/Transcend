@@ -213,8 +213,17 @@ bool Display::labelShown (int i) const
 
 Rectangle<float> Display::labelBox (int i) const
 {
-    const auto c = Point<float> (xForFreq (pv (nid (i, "freq"))), yForGain (0.0f));
-    return Rectangle<float> (146.0f, 20.0f).withCentre (c.translated (0, -28.0f)).constrainedWithin (plot);
+    return Rectangle<float> (206.0f, 20.0f).withCentre (handlePos (i).translated (0, -28.0f)).constrainedWithin (plot);
+}
+
+Point<float> Display::handlePos (int i) const
+{
+    return { xForFreq (pv (nid (i, "freq"))), yForGain (jlimit (-gainRange, gainRange, pv (nid (i, "gain")))) };
+}
+
+float Display::gainForY (float y) const
+{
+    return (plot.getCentreY() - y) / (plot.getHeight() * 0.44f) * gainRange;
 }
 
 float Display::specGainAt (float f) const
@@ -261,25 +270,15 @@ void Display::paintNodes (Graphics& g, bool spectral)
             return p;
         };
         const bool sel = i == selectedNode;
-        // attack: filled; sustain: dashed outline
-        const bool aBoost = pv (nid (i, "aMode")) > 0.5f, sBoost = pv (nid (i, "sMode")) > 0.5f;
-        const float att = pv (nid (i, "aGain")) * (aBoost ? 1.0f : -1.0f), sus = pv (nid (i, "sGain")) * (sBoost ? 1.0f : -1.0f);
-        if (std::abs (att) > 0.0f)
+        const float gain = pv (nid (i, "gain"));
+        if (std::abs (gain) > 0.0f)
         {
-            const auto p = shape (att);
-            const auto c = aBoost ? sk.boost : sk.cut;
+            const auto p = shape (gain);
+            const auto c = gain > 0.0f ? sk.boost : sk.cut;
             g.setColour (c.withAlpha (sel ? 0.22f : 0.10f));
             g.fillPath (p);
             g.setColour (c.withAlpha (sel ? 0.8f : 0.4f));
             g.strokePath (p, PathStrokeType (1.0f));
-        }
-        if (std::abs (sus) > 0.0f)
-        {
-            Path dashed;
-            const float dashes[] = { 4.0f, 3.0f };
-            PathStrokeType (1.2f).createDashedStroke (dashed, shape (sus), dashes, 2);
-            g.setColour ((sBoost ? sk.boost : sk.cut).withAlpha (sel ? 0.9f : 0.45f));
-            g.fillPath (dashed);
         }
     }
 
@@ -300,7 +299,7 @@ void Display::paintNodes (Graphics& g, bool spectral)
     {
         if (! placed (i)) continue;
         const float f0 = pv (nid (i, "freq"));
-        const auto c = Point<float> (xForFreq (f0), cy);
+        const auto c = handlePos (i);
         const bool sel = i == selectedNode, on = active (i);
         const float gdb = spectral ? specGainAt (f0) : nodeGainDisp[(size_t) i];
 
@@ -353,7 +352,7 @@ void Display::paintNodes (Graphics& g, bool spectral)
         g.strokePath (pw, PathStrokeType (1.6f, PathStrokeType::curved, PathStrokeType::rounded));
         g.drawLine (ic.x, ic.y - ir - 0.5f, ic.x, ic.y + 0.5f, 1.6f);
 
-        const String t = fmt::hz (pv (nid (i, "freq"))) + "  Q " + String (pv (nid (i, "q")), 2);
+        const String t = fmt::hz (pv (nid (i, "freq"))) + "  Q " + String (pv (nid (i, "q")), 2) + "  " + fmt::db (pv (nid (i, "gain")));
         g.setColour (on ? sk.lcdText : sk.lcdText.withAlpha (0.5f));
         g.setFont (monoFont (12.0f));
         g.drawText (t, box.withTrimmedRight (4.0f), Justification::centred);
@@ -361,7 +360,7 @@ void Display::paintNodes (Graphics& g, bool spectral)
 
     g.setColour (sk.screenDim);
     g.setFont (panelFont (11.0f, false));
-    g.drawText ("drag: frequency (Shift = fine)   wheel: Q   double-click: add / remove node   Alt-click or power icon: bypass   right-click: menu   bar: threshold",
+    g.drawText ("drag: frequency, up / down: gain (Shift = fine)   wheel: Q   double-click: add / remove node   Alt-click or power icon: bypass   right-click: menu   bar: threshold",
                 plot.reduced (8.0f, 6.0f), Justification::topLeft);
 
     // nothing placed yet: the plugin passes audio through untouched
@@ -444,7 +443,7 @@ void Display::paintThresholds (Graphics& g)
         const auto span = nodeSpan (i);
         const float thr = pv (thrId (i));
         const float y = barY (i, thr);
-        const auto accent = pv (nid (i, "aMode")) > 0.5f ? sk.boost : sk.cut;
+        const auto accent = pv (nid (i, "gain")) > 0.0f ? sk.boost : sk.cut;
         const auto c = on ? accent : sk.screenDim;
 
         // where Adapt has moved the threshold (from the engine's detection history)
@@ -490,7 +489,7 @@ int Display::hitNode (Point<float> p) const
     for (int i = 0; i < pid::numNodes; ++i)
     {
         if (! placed (i)) continue;
-        const float d = p.getDistanceFrom ({ xForFreq (pv (nid (i, "freq"))), cy });
+        const float d = p.getDistanceFrom (handlePos (i));
         if (d < bestD) { bestD = d; best = i; }
     }
     return best;
@@ -505,14 +504,12 @@ void Display::toggleActive (int i)
 
 void Display::showNodeMenu (int i)
 {
-    const bool boost = pv (nid (i, "aMode")) > 0.5f;
     PopupMenu m;
     m.setLookAndFeel (&getLookAndFeel());
     m.addSectionHeader ("NODE " + String (i + 1));
     m.addItem (1, "Active", true, active (i));
     m.addSeparator();
-    m.addItem (2, "Attack: Cut", true, ! boost);
-    m.addItem (3, "Attack: Boost", true, boost);
+    m.addItem (2, "Gain to 0 dB", std::abs (pv (nid (i, "gain"))) > 0.0f);
     m.addSeparator();
     m.addItem (4, "Remove");
     m.showMenuAsync (PopupMenu::Options().withMousePosition(), [safe = SafePointer<Display> (this), i] (int r)
@@ -520,7 +517,7 @@ void Display::showNodeMenu (int i)
         if (safe == nullptr || r == 0) return;
         auto& d = *safe;
         if (r == 1) d.toggleActive (i);
-        else if (r == 2 || r == 3) d.setParam (d.nid (i, "aMode"), r == 3 ? 1.0f : 0.0f);
+        else if (r == 2) d.setParam (d.nid (i, "gain"), 0.0f);
         else if (r == 4)
         {
             UndoHistory::Group group (d.proc.undo, "Remove Node " + String (i + 1));
@@ -576,6 +573,11 @@ void Display::mouseDown (const MouseEvent& e)
             drag = Drag::node;
             dragIndex = n;
             dragParam = nid (n, "freq");
+            // frequency and gain move together: one undo step
+            dragGroup = std::make_unique<UndoHistory::Group> (proc.undo, "Move Node " + String (n + 1));
+            if (auto* gp = param (nid (n, "gain"))) gp->beginChangeGesture();
+            dragStartGain = pv (nid (n, "gain"));
+            dragStartGainY = e.position.y;
         }
         else if (const int t = hitThreshold (e.position); t >= 0)
         {
@@ -625,6 +627,17 @@ void Display::mouseDrag (const MouseEvent& e)
         f = freqForX (e.position.x);
 
     p->setValueNotifyingHost (p->convertTo0to1 (jlimit (fMin, fMax, f)));
+
+    // up / down: the node's gain (+ boost, - cut transients); clicks into 0 dB
+    if (auto* gp = param (nid (dragIndex, "gain")))
+    {
+        float gdb = e.mods.isShiftDown() ? dragStartGain + (gainForY (e.position.y) - gainForY (dragStartGainY)) * 0.1f
+                                         : gainForY (e.position.y);
+        gdb = jlimit (-gainRange, gainRange, gdb);
+        if (std::abs (gdb) < 0.4f) gdb = 0.0f;
+        gp->setValueNotifyingHost (gp->convertTo0to1 (gdb));
+        if (e.mods.isShiftDown()) { dragStartGain = gdb; dragStartGainY = e.position.y; }
+    }
     if (e.mods.isShiftDown()) { dragStartNorm = p->getValue(); dragStartX = e.position.x; }
 }
 
@@ -633,6 +646,10 @@ void Display::mouseUp (const MouseEvent&)
     if (drag != Drag::none)
         if (auto* p = param (dragParam))
             p->endChangeGesture();
+    if (drag == Drag::node)
+        if (auto* gp = param (nid (dragIndex, "gain")))
+            gp->endChangeGesture();
+    dragGroup.reset();
     drag = Drag::none;
 }
 

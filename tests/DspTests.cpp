@@ -124,12 +124,12 @@ static double bandEnergy (const std::vector<float>& x, float f, float widthOct)
 int runProcessorTests();
 void runBenchOnly (int engine, int os);
 
-/** A node with the given attack / sustain gains (signed dB) and dynamics. */
-static NodeParams node (float freq, float q, float attackDb, float sustainDb, Dynamics dyn = {},
+/** A node with the given gain (signed dB: + boost, - cut transients) and dynamics. */
+static NodeParams node (float freq, float q, float gainDb, Dynamics dyn = {},
                         DetectorType det = DetectorType::Level, float focus = 0.0f)
 {
     NodeParams p;
-    p.on = true; p.freq = freq; p.q = q; p.attackDb = attackDb; p.sustainDb = sustainDb;
+    p.on = true; p.freq = freq; p.q = q; p.gainDb = gainDb;
     p.dyn = dyn; p.detector = det; p.focus = focus;
     return p;
 }
@@ -195,7 +195,7 @@ int main (int argc, char** argv)
     {
         auto eng = std::make_unique<SpectralEngine>();
         eng->prepare (fs);
-        for (int i = 0; i < 8; ++i) eng->setNode (i, node (100.0f * (float) (i + 1), 2.0f, 0.0f, 0.0f, dyn, DetectorType::Flux, 0.5f));
+        for (int i = 0; i < 8; ++i) eng->setNode (i, node (100.0f * (float) (i + 1), 2.0f, 0.0f, dyn, DetectorType::Flux, 0.5f));
         auto in = makeDrums (n);
         auto out = runEngine (*eng, in);
         const double e = maxErrDelayed (in, out, eng->getLatency());
@@ -209,52 +209,21 @@ int main (int argc, char** argv)
         {
             auto eng = std::make_unique<SpectralEngine>();
             eng->prepare (fs);
-            eng->setNode (0, node (3000.0f, 0.3f, a, 0.0f, dyn));
+            eng->setNode (0, node (3000.0f, 0.3f, a, dyn));
             auto out = runEngine (*eng, in);
             double p1, r1; measure (out, eng->getLatency(), p1, r1);
-            CHECK (a < 0 ? db (p1 / p0) < -2.0 : db (p1 / p0) > 1.0, "wide node, attack %+.0f dB: hit peak change %+.1f dB", a, db (p1 / p0));
-            CHECK (std::abs (db (r1 / r0)) < 0.05, "wide node, attack %+.0f dB: pad outside the node changes %.3f dB", a, db (r1 / r0));
+            CHECK (a < 0 ? db (p1 / p0) < -2.0 : db (p1 / p0) > 1.0, "wide node, gain %+.0f dB: hit peak change %+.1f dB", a, db (p1 / p0));
+            CHECK (std::abs (db (r1 / r0)) < 0.05, "wide node, gain %+.0f dB: pad outside the node changes %.3f dB", a, db (r1 / r0));
         }
     }
     {
         auto in = makeSteps (n);
         auto eng = std::make_unique<SpectralEngine>();
         eng->prepare (fs);
-        eng->setNode (0, node (6000.0f, 1.0f, -12.0f, 0.0f, dyn));
+        eng->setNode (0, node (6000.0f, 1.0f, -12.0f, dyn));
         auto out = runEngine (*eng, in);
         const double hi = removedAt (in, out, eng->getLatency(), 6000.0f), lo = removedAt (in, out, eng->getLatency(), 300.0f);
         CHECK (hi > 0.005 && tenLog (lo) < -60.0, "node @6 kHz: changes 6 kHz by %.1f dB, 300 Hz by %.1f dB (outside: untouched)", tenLog (hi), tenLog (lo));
-    }
-    {
-        // sustain: a steady tone is never touched; decaying hits lose their tails
-        auto tone = mono (n, [] (int i) { return 0.1f * std::sin (2 * kPi * 1000.0f * (float) i / (float) fs); });
-        auto eng = std::make_unique<SpectralEngine>();
-        eng->prepare (fs);
-        eng->setNode (0, node (1000.0f, 0.7f, 0.0f, -12.0f, dyn));
-        auto out = runEngine (*eng, tone);
-        double err = 0;
-        for (int i = n / 4; i < n; ++i) err = std::max (err, (double) std::abs (out[0][(size_t) i] - tone[0][(size_t) (i - eng->getLatency())]));
-        CHECK (db (err) < -90.0, "sustain -12 dB on a steady tone: untouched (%.1f dBFS)", db (err));
-
-        auto hits = mono (n, [] (int i)
-        {
-            const int k = i % 24000;
-            return 0.4f * std::sin (2 * kPi * 2000.0f * (float) i / (float) fs) * std::exp (-(float) k / 4000.0f);
-        });
-        auto tailEnergy = [&] (const Buf& b, int lat, int from, int to)
-        {
-            double e = 0;
-            for (int h = 24000; h + 24000 < n - lat; h += 24000)
-                for (int i = from; i < to; ++i) e += (double) b[0][(size_t) (h + i + lat)] * b[0][(size_t) (h + i + lat)];
-            return e;
-        };
-        eng->prepare (fs);
-        eng->setNode (0, node (2000.0f, 0.7f, 0.0f, -12.0f, dyn));
-        out = runEngine (*eng, hits);
-        const int lat = eng->getLatency();
-        const double tail = tenLog (tailEnergy (out, lat, 4800, 20000) / tailEnergy (hits, 0, 4800, 20000));
-        const double head = tenLog (tailEnergy (out, lat, 0, 480) / tailEnergy (hits, 0, 0, 480));
-        CHECK (tail < -3.0 && head > -1.5, "sustain -12 dB on decaying hits: tail %.1f dB, attack (first 10 ms) %.1f dB", tail, head);
     }
     {
         // Flux vs Level on vibrato: a steady-level tone whose pitch wobbles ±1 semitone at 6 Hz
@@ -273,7 +242,7 @@ int main (int argc, char** argv)
         {
             auto eng = std::make_unique<SpectralEngine>();
             eng->prepare (fs);
-            eng->setNode (0, node (2000.0f, 1.0f, -12.0f, 0.0f, { 1.0f, 80.0f, 3.0f, 0.0f }, d == 1 ? DetectorType::Flux : DetectorType::Level));
+            eng->setNode (0, node (2000.0f, 1.0f, -12.0f, { 1.0f, 80.0f, 3.0f, 0.0f }, d == 1 ? DetectorType::Flux : DetectorType::Level));
             auto out = runEngine (*eng, vib);
             removed[d] = removedAt (vib, out, eng->getLatency(), 2000.0f);
         }
@@ -294,7 +263,7 @@ int main (int argc, char** argv)
         {
             auto eng = std::make_unique<SpectralEngine>();
             eng->prepare (fs);
-            eng->setNode (0, node (2500.0f, 0.25f, -12.0f, 0.0f, dyn, DetectorType::Level, (float) f));
+            eng->setNode (0, node (2500.0f, 0.25f, -12.0f, dyn, DetectorType::Level, (float) f));
             auto out = runEngine (*eng, sig);
             removed[f] = removedAt (sig, out, eng->getLatency(), 1000.0f, 0.3f);
         }
@@ -316,7 +285,7 @@ int main (int argc, char** argv)
         {
             auto eng = std::make_unique<SpectralEngine>();
             eng->prepare (fs);
-            eng->setNode (0, node (6000.0f, 1.0f, -12.0f, 0.0f, d));
+            eng->setNode (0, node (6000.0f, 1.0f, -12.0f, d));
             auto out = runEngine (*eng, in);
             return removedAt (in, out, eng->getLatency(), 6000.0f);
         };
@@ -336,7 +305,7 @@ int main (int argc, char** argv)
         {
             auto eng = std::make_unique<SpectralEngine>();
             eng->prepare (fs);
-            eng->setNode (0, node (1000.0f, 1.0f, -12.0f, 0.0f, { 1.0f, 80.0f, thr, 0.0f }));
+            eng->setNode (0, node (1000.0f, 1.0f, -12.0f, { 1.0f, 80.0f, thr, 0.0f }));
             auto out = runEngine (*eng, tone);
             return tenLog (removedAt (tone, out, eng->getLatency(), 1000.0f, 0.5f, 96000));
         };
@@ -348,7 +317,7 @@ int main (int argc, char** argv)
         auto tone = mono (n, [] (int i) { return 0.1f * std::sin (2 * kPi * 1000.0f * (float) i / (float) fs); });
         auto eng = std::make_unique<SpectralEngine>();
         eng->prepare (fs);
-        auto np = node (1000.0f, 1.0f, 24.0f, 24.0f, dyn);
+        auto np = node (1000.0f, 1.0f, 24.0f, dyn);
         np.on = false;
         eng->setNode (0, np);
         Buf out = tone;
@@ -361,7 +330,7 @@ int main (int argc, char** argv)
         }
         double err = 0;
         for (int i = half; i < n; ++i) err = std::max (err, (double) std::abs (out[0][(size_t) i] - tone[0][(size_t) (i - eng->getLatency())]));
-        CHECK (db (err) < -90.0, "node (attack and sustain +24 dB) switched on during a steady tone: deviation %.1f dBFS", db (err));
+        CHECK (db (err) < -90.0, "node (+24 dB) switched on during a steady tone: deviation %.1f dBFS", db (err));
     }
 
     //==========================================================================
@@ -371,7 +340,7 @@ int main (int argc, char** argv)
         auto& eng = *engPtr;
         eng.prepare (fs, 512);
         eng.setLookahead (48);
-        for (int i = 0; i < 8; ++i) eng.setNode (i, node (100.0f * (float) (i + 1), 2.0f, 0.0f, 0.0f, dyn));
+        for (int i = 0; i < 8; ++i) eng.setNode (i, node (100.0f * (float) (i + 1), 2.0f, 0.0f, dyn));
         auto in = makeNoise (n);
         auto out = runEngine (eng, in);
         const double e = maxErrDelayed (in, out, 48);
@@ -384,7 +353,7 @@ int main (int argc, char** argv)
         auto& eng = *engPtr;
         eng.prepare (fs, 512);
         eng.setLookahead (48);
-        eng.setNode (0, node (3000.0f, 0.7f, -12.0f, 0.0f, dyn));
+        eng.setNode (0, node (3000.0f, 0.7f, -12.0f, dyn));
         auto out = runEngine (eng, in);
         double p1, r1; measure (out, 48, p1, r1);
         // the hits' first 5 ms, inside the node's band (a broadband noise peak is too random to judge by)
@@ -396,8 +365,8 @@ int main (int argc, char** argv)
             return x;
         };
         const double hitChange = tenLog (bandEnergy (hitStarts (out, 48), 3000.0f, 1.0f) / bandEnergy (hitStarts (in, 0), 3000.0f, 1.0f));
-        CHECK (hitChange < -6.0, "node @3 kHz, attack -12 dB: hits (first 5 ms) at 3 kHz change %.1f dB", hitChange);
-        CHECK (std::abs (db (r1 / r0)) < 0.5, "node @3 kHz, attack -12 dB: pad (220/330 Hz) change %.2f dB", db (r1 / r0));
+        CHECK (hitChange < -6.0, "node @3 kHz, gain -12 dB: hits (first 5 ms) at 3 kHz change %.1f dB", hitChange);
+        CHECK (std::abs (db (r1 / r0)) < 0.5, "node @3 kHz, gain -12 dB: pad (220/330 Hz) change %.2f dB", db (r1 / r0));
         const double at = removedAt (in, out, 48, 3000.0f), far = removedAt (in, out, 48, 300.0f);
         CHECK (tenLog (at) - tenLog (far) > 13.0, "precision: change at 3 kHz %.1f dB vs 300 Hz %.1f dB", tenLog (at), tenLog (far));
     }
@@ -410,8 +379,8 @@ int main (int argc, char** argv)
         auto& eng = *engPtr;
             eng.prepare (fs, 512);
             eng.setLookahead (48);
-            eng.setNode (0, node (300.0f, 1.0f, -12.0f, 0.0f, lowNode));
-            eng.setNode (1, node (6000.0f, 1.0f, -12.0f, 0.0f, highNode));
+            eng.setNode (0, node (300.0f, 1.0f, -12.0f, lowNode));
+            eng.setNode (1, node (6000.0f, 1.0f, -12.0f, highNode));
             auto out = runEngine (eng, in);
             lowE = removedAt (in, out, 48, 300.0f);
             highE = removedAt (in, out, 48, 6000.0f);
@@ -428,22 +397,12 @@ int main (int argc, char** argv)
     }
     {
         auto tone = mono (n, [] (int i) { return 0.1f * std::sin (2 * kPi * 1000.0f * (float) i / (float) fs); });
-        auto engPtr = std::make_unique<NodeEngine>();
-        auto& eng = *engPtr;
-        eng.prepare (fs, 512);
-        eng.setLookahead (48);
-        eng.setNode (0, node (1000.0f, 1.0f, 0.0f, -12.0f, dyn));
-        auto out = runEngine (eng, tone);
-        double err = 0;
-        for (int i = n / 4; i < n; ++i) err = std::max (err, (double) std::abs (out[0][(size_t) i] - tone[0][(size_t) (i - 48)]));
-        CHECK (db (err) < -90.0, "sustain -12 dB on a steady tone: untouched (%.1f dBFS)", db (err));
-
         // a threshold below 0 dB reaches into the body
         {
             auto e3 = std::make_unique<NodeEngine>();
             e3->prepare (fs, 512);
             e3->setLookahead (48);
-            e3->setNode (0, node (1000.0f, 1.0f, -12.0f, 0.0f, { 1.0f, 80.0f, -6.0f, 0.0f }));
+            e3->setNode (0, node (1000.0f, 1.0f, -12.0f, { 1.0f, 80.0f, -6.0f, 0.0f }));
             auto o3 = runEngine (*e3, tone);
             const double into = tenLog (removedAt (tone, o3, 48, 1000.0f, 0.5f, 96000));
             CHECK (into > -10.0, "steady tone, threshold -6 dB (into the body): treated (%.1f dB)", into);
@@ -454,7 +413,7 @@ int main (int argc, char** argv)
         auto& eng2 = *eng2Ptr;
         eng2.prepare (fs, 512);
         eng2.setLookahead (48);
-        auto np = node (1000.0f, 1.0f, 24.0f, 24.0f, dyn);
+        auto np = node (1000.0f, 1.0f, 24.0f, dyn);
         np.on = false;
         eng2.setNode (0, np);
         Buf o2 = tone;
@@ -465,9 +424,9 @@ int main (int argc, char** argv)
             float* p[2] = { o2[0].data() + s, o2[1].data() + s };
             eng2.process (p, nullptr, 2, std::min (512, n - s));
         }
-        err = 0;
+        double err = 0;
         for (int i = half; i < n; ++i) err = std::max (err, (double) std::abs (o2[0][(size_t) i] - tone[0][(size_t) (i - 48)]));
-        CHECK (db (err) < -90.0, "node (attack and sustain +24 dB) switched on during a steady tone: deviation %.1f dBFS", db (err));
+        CHECK (db (err) < -90.0, "node (+24 dB) switched on during a steady tone: deviation %.1f dBFS", db (err));
     }
 
     failures += runProcessorTests();

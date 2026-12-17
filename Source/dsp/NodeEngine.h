@@ -1,6 +1,6 @@
 // Transcend - "Nodes" engine: up to 8 dynamic bells placed at exact frequencies.
 // Each node listens to its own band (bandpass detector at the node's frequency/Q),
-// separates transient and sustain (see DspCore.h), and drives a constant-Q bell on
+// finds transients there (see DspCore.h), and drives a constant-Q bell on
 // the (look-ahead delayed) audio. Zero latency apart from the optional look-ahead.
 //
 // Switching a node on or off never clicks: its detector keeps running while it is
@@ -46,7 +46,7 @@ public:
         {
             n.det.reset();
             n.sh.reset();
-            n.g = n.gA = n.gS = 0.0f;
+            n.g = 0.0f;
             n.A = n.targetA = n.Aeff = 1.0f;
             n.snapFade = true; // the first settings after a reset apply at once, without a fade
             for (int c = 0; c < maxChannels; ++c) { n.detFilt[c].reset(); n.bellFilt[c].reset(); }
@@ -111,7 +111,7 @@ public:
                     }
                     n.det.process (pw, coefs);
                     n.sh.updateThreshold (n.det.rise, n.p.dyn, coefs);
-                    n.g = n.sh.step (n.gA, n.gS, n.det.rise, n.det.decay, n.p.attackDb, n.p.sustainDb, n.det.present);
+                    n.sh.step (n.g, n.det.rise, n.p.gainDb, n.det.present);
                     n.targetA = std::exp (n.g * 0.05756462732485115f); // 10^(dB/40)
                     n.feed.add (scope[i], n.det.rise, n.sh.effThr, n.g * n.fade, dt);
                 }
@@ -165,7 +165,7 @@ private:
         Shaper sh;
         ScopeFeed feed;
         Svf detFilt[maxChannels], bellFilt[maxChannels];
-        float g = 0.0f, gA = 0.0f, gS = 0.0f, baseK = 1.0f, A = 1.0f, targetA = 1.0f, Aeff = 1.0f, fade = 0.0f;
+        float g = 0.0f, baseK = 1.0f, A = 1.0f, targetA = 1.0f, Aeff = 1.0f, fade = 0.0f;
         bool dirty = true, snapFade = true, idle = true;
     };
 

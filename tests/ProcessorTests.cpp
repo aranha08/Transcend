@@ -15,8 +15,8 @@ void runBenchOnly (int engine, int os)
     set (pid::oversampling, (float) os);
     for (int i = 0; i < pid::numNodes; ++i)
     {
-        set (pid::node (i, "on"), 1.0f); set (pid::node (i, "aGain"), 6.0f); set (pid::node (i, "sGain"), 3.0f);
-        set (pid::snode (i, "on"), 1.0f); set (pid::snode (i, "aGain"), 6.0f); set (pid::snode (i, "sGain"), 3.0f);
+        set (pid::node (i, "on"), 1.0f); set (pid::node (i, "gain"), i % 2 ? 6.0f : -6.0f);
+        set (pid::snode (i, "on"), 1.0f); set (pid::snode (i, "gain"), i % 2 ? 6.0f : -6.0f);
     }
     p.setPlayConfigDetails (2, 2, 48000.0, 512);
     p.prepareToPlay (48000.0, 512);
@@ -145,8 +145,7 @@ int runProcessorTests()
         {
             set (p, pid::snode (i, "on"), 1.0f);
             set (p, pid::snode (i, "freq"), 100.0f * std::pow (1.9f, (float) i));
-            set (p, pid::snode (i, "aGain"), 6.0f);
-            set (p, pid::snode (i, "sGain"), 3.0f);
+            set (p, pid::snode (i, "gain"), i % 2 ? 6.0f : -6.0f);
             set (p, pid::snode (i, "focus"), 30.0f);
             set (p, pid::snode (i, "link"), 0.0f);
             set (p, pid::snode (i, "rel"), 20.0f + 40.0f * (float) i);
@@ -156,7 +155,7 @@ int runProcessorTests()
         set (p, pid::resolution, (float) res);
         for (int i = 0; i < pid::numNodes; ++i)
         {
-            set (p, pid::node (i, "on"), 1.0f); set (p, pid::node (i, "aGain"), 6.0f); set (p, pid::node (i, "sGain"), 3.0f);
+            set (p, pid::node (i, "on"), 1.0f); set (p, pid::node (i, "gain"), i % 2 ? 6.0f : -6.0f);
         }
         p.setPlayConfigDetails (2, 2, 48000.0, 512);
         p.prepareToPlay (48000.0, 512);
@@ -192,10 +191,10 @@ int runProcessorTests()
         auto& p = *pPtr;
         set (p, pid::engine, (float) engine);
         set (p, pid::oversampling, 0.0f);
-        // a typical setup (the defaults are neutral): two nodes, one boosting the attack, one cutting attack and sustain
+        // a typical setup (the defaults are neutral): two nodes, one boosting transients, one cutting them
         auto id = [engine] (int i, const char* n) { return engine == pid::spectral ? pid::snode (i, n) : pid::node (i, n); };
-        set (p, id (0, "on"), 1.0f); set (p, id (0, "freq"), 120.0f); set (p, id (0, "aMode"), 1.0f); set (p, id (0, "aGain"), 6.0f);
-        set (p, id (4, "on"), 1.0f); set (p, id (4, "freq"), 2500.0f); set (p, id (4, "aGain"), 8.0f); set (p, id (4, "sGain"), 4.0f);
+        set (p, id (0, "on"), 1.0f); set (p, id (0, "freq"), 120.0f); set (p, id (0, "gain"), 6.0f);
+        set (p, id (4, "on"), 1.0f); set (p, id (4, "freq"), 2500.0f); set (p, id (4, "gain"), -8.0f);
         setup (p);
         p.setPlayConfigDetails (2, 2, fs, block);
         p.prepareToPlay (fs, block);
@@ -226,7 +225,7 @@ int runProcessorTests()
     {
         auto pt = [engine] (int i, const char* n) { return engine == pid::spectral ? pid::snode (i, n) : pid::node (i, n); };
         const String what = engine == pid::spectral ? "Spectral node" : "Node";
-        const int k = 4; // placed by the typical setup, attack and sustain cut
+        const int k = 4; // placed by the typical setup, cutting
         auto own = [&] (TranscendProcessor& p, int i, float att, float rel, float thr, float adapt)
         {
             set (p, pt (i, "link"), 0.0f); set (p, pt (i, "att"), att); set (p, pt (i, "rel"), rel);
@@ -254,9 +253,9 @@ int runProcessorTests()
         const String what = engine == pid::spectral ? "Spectral" : "Nodes";
         auto absent = render (engine, [&] (TranscendProcessor& p) { set (p, id (2, "on"), 0.0f); set (p, id (3, "on"), 1.0f); });
         auto bypassed = render (engine, [&] (TranscendProcessor& p)
-                                { set (p, id (2, "on"), 1.0f); set (p, id (2, "active"), 0.0f); set (p, id (2, "aGain"), 24.0f); set (p, id (3, "on"), 1.0f); });
+                                { set (p, id (2, "on"), 1.0f); set (p, id (2, "active"), 0.0f); set (p, id (2, "gain"), -24.0f); set (p, id (3, "on"), 1.0f); });
         auto activeNode = render (engine, [&] (TranscendProcessor& p)
-                                  { set (p, id (2, "on"), 1.0f); set (p, id (2, "aGain"), 24.0f); set (p, id (3, "on"), 1.0f); });
+                                  { set (p, id (2, "on"), 1.0f); set (p, id (2, "gain"), -24.0f); set (p, id (3, "on"), 1.0f); });
         check (diffDb (absent, bypassed) < -200.0, what + ": a bypassed node = no node (bit-exact)");
         check (diffDb (absent, activeNode) > -80.0, what + ": the same node active changes the sound: " + String (diffDb (absent, activeNode), 1) + " dB");
     }
@@ -315,10 +314,10 @@ int runProcessorTests()
         check (std::abs (val (pid::release) - 100.0f) < 0.01f && std::abs (val (pid::thresh) - 5.95f) < 0.051f,
                "1.0 speed / sensitivity become release " + String (val (pid::release)) + " ms, threshold " + String (val (pid::thresh)) + " dB");
         check (val (pid::node (0, "on")) > 0.5f && std::abs (val (pid::node (0, "freq")) - 3000.0f) < 0.5f
-               && val (pid::node (0, "aMode")) == 1.0f && std::abs (val (pid::node (0, "aGain")) - 4.0f) < 0.01f,
-               "1.0 node \"Both\" with 4 dB boost becomes attack boost 4 dB");
-        check (val (pid::node (1, "aMode")) == 0.0f && std::abs (val (pid::node (1, "aGain")) - 7.0f) < 0.01f, "1.0 node cut 7 dB becomes attack cut 7 dB");
-        check (val (pid::node (2, "on")) < 0.5f && val (pid::node (0, "sGain")) == 0.0f, "nodes and sustain not in the 1.0 session stay neutral");
+               && std::abs (val (pid::node (0, "gain")) - 4.0f) < 0.01f,
+               "1.0 node \"Both\" with 4 dB boost becomes gain +4 dB");
+        check (std::abs (val (pid::node (1, "gain")) + 7.0f) < 0.01f, "1.0 node cut 7 dB becomes gain -7 dB");
+        check (val (pid::node (2, "on")) < 0.5f && val (pid::node (2, "gain")) == 0.0f, "nodes not in the 1.0 session stay neutral");
 
         // the current version round-trips unchanged
         MemoryBlock mb2;
@@ -326,7 +325,7 @@ int runProcessorTests()
         auto rPtr = std::make_unique<TranscendProcessor>();
         auto& r = *rPtr;
         r.setStateInformation (mb2.getData(), (int) mb2.getSize());
-        check (r.apvts.getRawParameterValue (pid::node (0, "aGain"))->load() == val (pid::node (0, "aGain"))
+        check (r.apvts.getRawParameterValue (pid::node (0, "gain"))->load() == val (pid::node (0, "gain"))
                && r.apvts.getRawParameterValue (pid::release)->load() == val (pid::release), "a 1.1 session reloads unchanged");
     }
 

@@ -1,12 +1,12 @@
 # Transcend — adaptive transient processor
 
-Transcend finds transients at the frequencies you choose and shapes their attack and their sustain, leaving everything else untouched. It is a VST3 plugin (plus AU on macOS and a standalone app) built with JUCE 8.
+Transcend finds transients at the frequencies you choose and boosts or cuts them, leaving everything else untouched. It is a VST3 plugin (plus AU on macOS and a standalone app) built with JUCE 8.
 
 ![Spectral engine](docs/gui_spectral.png)
 
 ## Neutral until you ask
 
-A fresh instance changes nothing: no node is placed, and audio passes through untouched (delayed by the latency only). A new node is neutral too: its Attack and Sustain start at 0 dB. Processing happens only inside a node's region, and the rest of the spectrum is never touched.
+A fresh instance changes nothing: no node is placed, and audio passes through untouched (delayed by the latency only). A new node is neutral too: it sits at 0 dB. Processing happens only inside a node's region, and the rest of the spectrum is never touched.
 
 ## Engines
 
@@ -25,9 +25,8 @@ Double-click the display to add a node; double-click a node to remove it. Every 
 
 | Control | What it does |
 |---|---|
-| **Frequency**, **Q / Width** | Where the node acts and how wide. Drag the handle (Shift = fine); mouse wheel = Q. Type exact values: `2500`, `2.5k`, `2.5 kHz`. |
-| **Attack** + **CUT / BOOST** | How much the transient is cut or boosted, 0–24 dB. Clicks into 0 dB. |
-| **Sustain** + **CUT / BOOST** | How much the body after the transient is cut or boosted, 0–24 dB. Clicks into 0 dB. Steady sounds are never touched: only a body that is dying away counts as sustain. |
+| **Frequency**, **Q / Width** | Where the node acts and how wide. Drag the handle left / right (Shift = fine); mouse wheel = Q. Type exact values: `2500`, `2.5k`, `2.5 kHz`. |
+| **Gain** (−24 to +24 dB) | The node's height on the analyzer, like an EQ: drag it up to boost the transients in its region, down to cut them. It clicks into 0 dB (untouched). Frequency and gain move in one drag, which is one undo step. Type an exact value in the GAIN box. |
 | **Attack Time** | How fast the gain reacts. |
 | **Release** | How fast the gain recovers. A long release holds the treatment. |
 | **Threshold** (−24 to +24 dB) | How far above its own body a sound must rise to count as a transient. Below 0 dB the threshold reaches into the body, so the body is treated too, more the deeper it goes. Drag the node's bar on the analyzer (0.1 dB steps). |
@@ -46,13 +45,12 @@ The Nodes engine always detects by level, so it stays at zero latency.
 
 ### How detection works
 
-Each detection point (an FFT bin, or a Nodes-engine band) follows its level three ways, in dB:
+Each detection point (an FFT bin, or a Nodes-engine band) follows its level two ways, in dB:
 
 - **fast:** the instantaneous level.
 - **body:** a 20 ms follower, what the sound has been doing just before.
-- **tail:** follows the body up at once and falls with a 150 ms time constant.
 
-**Rise** = fast − body is the transient: how far the sound jumps above its own body. Above the threshold, it drives the Attack gain. **Decay** = tail − body is the sustain phase: how fast the body is dying away. It drives the Sustain gain, which lets go at attack speed when a new transient arrives, so a sustain cut never dulls the next hit. A steady sound has rise = decay = 0 and is never touched.
+**Rise** = fast − body is the transient: how far the sound jumps above its own body. Above the threshold it drives the node's gain, with a soft knee. The gain moves away from 0 dB at the Attack Time and back at the Release time, so a long Release holds the treatment. A steady sound has rise = 0, so with the threshold above 0 dB it is never touched.
 
 ### Threshold bars
 
@@ -107,17 +105,15 @@ Pick a skin from the menu in the header: **Midnight**, **Daylight**, **Ocean**, 
 - **Only the node's region is processed.**
   - A node at 6 kHz changes 300 Hz by less than −60 dB.
   - A wide node over drum hits leaves the pad outside it within 0.01 dB.
-- **Attack and sustain.**
-  - Attack cut lowers drum-hit peaks and attack boost raises them.
-  - Sustain never touches a steady tone (−148 dB).
-  - On decaying hits, sustain shortens the tail without touching the next attack.
+- **Boost and cut.**
+  - A node moved down lowers drum-hit peaks; moved up, it raises them.
 - **Detection.**
   - Flux ignores vibrato that the Level detector would treat (about 10 dB less treatment).
   - Focus at 100 % makes a whole node react to a transient in part of its region.
   - Threshold, Adapt and Release each change the amount of treatment as expected.
   - A threshold below 0 dB treats a steady tone's body; at +6 dB the same tone is left untouched (−146 dB).
   - Per-node timing and threshold are independent of the other nodes.
-- **Clean switching.** Turning on a node with +24 dB attack and sustain during a steady tone deviates less than −130 dB, with no burst. A bypassed node is bit-identical to no node.
+- **Clean switching.** Turning on a node at +24 dB during a steady tone deviates less than −130 dB, with no burst. A bypassed node is bit-identical to no node.
 - **Latency is exact** for every engine and oversampling factor. With Mix at 0 % the output equals the dry signal sample for sample, and Delta with neutral nodes is silent.
 - **Custom oversampler.** Linear-phase halfband FIR stages, flat to 20 kHz within 0.003 dB at 44.1 kHz.
 - **Linking, undo / redo, and conversion of 1.0 sessions.**
@@ -131,7 +127,7 @@ Pick a skin from the menu in the header: **Midnight**, **Daylight**, **Ocean**, 
 
 ## Changes in 1.1
 
-- **New detection:** transient and sustain per node, with Attack/Sustain gains (each CUT/BOOST), Attack Time, Release, Threshold (dB) and Adapt.
+- **New detection:** per node, a gain set by the node's height (up = boost, down = cut transients), Attack Time, Release, Threshold (dB) and Adapt.
 - **Spectral nodes:** up to 8 nodes shape the Spectral engine region by region, with a Level/Flux detector and Focus.
 - **Threshold bars** on the analyzer: one per node, draggable, reaching into the body below 0 dB (threshold range −24 to +24 dB).
 - **Neutral by default:** no nodes at start, and new nodes at 0 dB. Nothing outside a node is processed.
@@ -139,7 +135,7 @@ Pick a skin from the menu in the header: **Midnight**, **Daylight**, **Ocean**, 
 - **Skins** and **undo / redo**.
 - **Removed:** the Multiband engine, the Spectral range layer, and the "Both" mode.
 - **1.0 sessions are converted:**
-  - Each node's mode and amount become its Attack mode and gain ("Both" becomes Boost).
+  - Each node's mode and amount become its gain: boost +, cut − ("Both" becomes boost).
   - Speed becomes Release (×2), and Sensitivity becomes Threshold.
   - Multiband sessions open in the Nodes engine.
   - The old broadband Spectral settings have no equivalent and are dropped.

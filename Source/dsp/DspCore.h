@@ -50,8 +50,7 @@ struct NodeParams
     bool on = false;          // placed and active (the processor resolves both switches)
     float freq = 1000.0f;
     float q = 1.0f;
-    float attackDb = 0.0f;    // signed gain on the transient (+ boost, - cut)
-    float sustainDb = 0.0f;   // signed gain on the body after the transient
+    float gainDb = 0.0f;      // what the node does to transients: + boost, - cut (its height on the display)
     Dynamics dyn;
     DetectorType detector = DetectorType::Flux; // Spectral engine only
     float focus = 0.0f;                         // Spectral engine only: 0 = per bin, 1 = whole node
@@ -61,19 +60,15 @@ struct NodeParams
 /**
     Detection model, shared by both engines.
 
-    A point (one FFT bin, one node region or one Nodes-engine band) follows its
-    level three ways, all in dB:
-      fast  : the instantaneous level (attack immediate, 5 ms release)
-      body  : a 20 ms follower: what the sound has been doing just before
-      tail  : follows the body up at once and falls with a 150 ms time constant
-    rise  = fast - body : how far the sound jumps above its own body (the transient)
-    decay = tail - body : how fast the body is dying away (the sustain / tail phase)
-    A steady sound has rise = decay = 0 (decay is measured on the smooth body, so
-    the ripple of a steady tone doesn't count), and it is never touched.
+    A point (one FFT bin, or one Nodes-engine band) follows its level two ways, in dB:
+      fast : the instantaneous level (attack immediate, 5 ms release)
+      body : a 20 ms follower: what the sound has been doing just before
+    rise = fast - body : how far the sound jumps above its own body (the transient).
+    A steady sound has rise = 0, so with a threshold above 0 dB it is never touched.
 */
 struct DetectionCoefs
 {
-    float fastAtt = 0.0f, fastRel = 0.0f, bodyAtt = 0.0f, bodyRel = 0.0f, tail = 0.0f, adaptAvg = 0.0f;
+    float fastAtt = 0.0f, fastRel = 0.0f, bodyAtt = 0.0f, bodyRel = 0.0f, adaptAvg = 0.0f;
     float gate = 1.0e-7f; // power floor (≈ -70 dBFS) below which nothing is detected
 
     void set (double rate, float gatePower, bool instantAttack)
@@ -82,7 +77,6 @@ struct DetectionCoefs
         fastRel = onePoleCoef (5.0, rate);
         bodyAtt = onePoleCoef (20.0, rate);
         bodyRel = onePoleCoef (40.0, rate);
-        tail = onePoleCoef (150.0, rate);
         adaptAvg = onePoleCoef (1000.0, rate);
         gate = gatePower;
     }
@@ -90,28 +84,25 @@ struct DetectionCoefs
 
 struct PointDetector
 {
-    float ef = 0.0f, fDb = -120.0f, bodyDb = -120.0f, tailDb = -120.0f;
-    float rise = 0.0f, decay = 0.0f;
+    float ef = 0.0f, fDb = -120.0f, bodyDb = -120.0f;
+    float rise = 0.0f;
     bool present = false; // above the gate (≈ -70 dBFS): silence is never treated
 
     void reset() noexcept { *this = {}; }
 
-    /** power: linear power of this point. Updates rise / decay. */
+    /** power: linear power of this point. Updates rise. */
     void process (float power, const DetectionCoefs& c) noexcept
     {
         ef = power > ef ? c.fastAtt * ef + (1.0f - c.fastAtt) * power
                         : c.fastRel * ef + (1.0f - c.fastRel) * power;
         fDb = std::max (-120.0f, powerToDb (ef));
         bodyDb = fDb + (bodyDb - fDb) * (fDb > bodyDb ? c.bodyAtt : c.bodyRel);
-        tailDb = bodyDb > tailDb ? bodyDb : bodyDb + (tailDb - bodyDb) * c.tail;
         present = ef >= c.gate;
-        if (! present) { rise = decay = 0.0f; return; }
-        rise = fDb - bodyDb;
-        decay = tailDb - bodyDb;
+        rise = present ? fDb - bodyDb : 0.0f;
     }
 };
 
-/** Turns rise / decay into a gain (dB) for one node: threshold, adapt, attack / sustain, attack / release times. */
+/** Turns rise into a gain (dB) for one node: threshold, adapt, attack / release times. */
 struct Shaper
 {
     float avgRise = 0.0f; // running average of the positive rise (for Adapt)
@@ -134,21 +125,17 @@ struct Shaper
     }
 
     /**
-        One detection step (`present`: the point is above the gate). Two gain states (dB):
-          gA follows the transient amount t (rise above the threshold) x attack gain;
-          gS follows the sustain amount s (the body dying away by more than 1 dB) x sustain gain.
-        Each moves away from 0 dB at the attack time and back at the release time, so Release
-        holds the treatment. gS also lets go at the attack time as soon as a new transient
-        arrives, so a sustain cut never dulls the next hit. Returns the total gain (dB).
+        One detection step for a gain state g (dB). The transient amount t (rise above the
+        threshold, soft knee) times the node's gain is the target; g moves away from 0 dB at
+        the attack time and back at the release time, so Release holds the treatment.
+        `present`: the point is above the gate (silence is never treated).
     */
-    float step (float& gA, float& gS, float rise, float decay, float attackDb, float sustainDb, bool present = true) const noexcept
+    float step (float& g, float rise, float gainDb, bool present = true) const noexcept
     {
         const float t = present && rise > effThr ? 1.0f - std::exp (-(rise - effThr) * 0.25f) : 0.0f;
-        const float s = decay > 1.0f ? (1.0f - std::exp (-(decay - 1.0f) * (1.0f / 6.0f))) * (1.0f - t) : 0.0f;
-        const float tA = t * attackDb, tS = s * sustainDb;
-        gA = tA + (gA - tA) * (std::abs (tA) > std::abs (gA) ? attCoef : relCoef);
-        gS = tS + (gS - tS) * ((t > 0.0f || std::abs (tS) > std::abs (gS)) ? attCoef : relCoef);
-        return gA + gS;
+        const float target = t * gainDb;
+        g = target + (g - target) * (std::abs (target) > std::abs (g) ? attCoef : relCoef);
+        return g;
     }
 };
 

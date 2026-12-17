@@ -22,13 +22,13 @@ public:
         proc->setPlayConfigDetails (2, 2, 48000.0, 480);
         proc->prepareToPlay (48000.0, 480);
 
-        // Nodes engine: a kick node boosting the attack, a snare node cutting attack and sustain
-        set (pid::node (0, "on"), 1.0f); set (pid::node (0, "freq"), 60.0f); set (pid::node (0, "aMode"), 1.0f); set (pid::node (0, "aGain"), 6.0f);
-        set (pid::node (4, "on"), 1.0f); set (pid::node (4, "freq"), 2500.0f); set (pid::node (4, "aGain"), 8.0f); set (pid::node (4, "sGain"), 5.0f);
-        // Spectral engine: boost the kick attack, tame the hat (own timing and threshold), one node bypassed
-        set (pid::snode (0, "on"), 1.0f); set (pid::snode (0, "freq"), 70.0f); set (pid::snode (0, "aMode"), 1.0f); set (pid::snode (0, "aGain"), 9.0f);
-        set (pid::snode (0, "sGain"), 4.0f); set (pid::snode (0, "focus"), 60.0f);
-        set (pid::snode (1, "on"), 1.0f); set (pid::snode (1, "freq"), 6000.0f); set (pid::snode (1, "q"), 0.6f); set (pid::snode (1, "aGain"), 10.0f);
+        // Nodes engine: a kick node boosting transients, a snare node cutting them
+        set (pid::node (0, "on"), 1.0f); set (pid::node (0, "freq"), 60.0f); set (pid::node (0, "gain"), 6.0f);
+        set (pid::node (4, "on"), 1.0f); set (pid::node (4, "freq"), 2500.0f); set (pid::node (4, "gain"), -8.0f);
+        // Spectral engine: boost the kick's transients, tame the hat (own timing and threshold), one node bypassed
+        set (pid::snode (0, "on"), 1.0f); set (pid::snode (0, "freq"), 70.0f); set (pid::snode (0, "gain"), 9.0f);
+        set (pid::snode (0, "focus"), 60.0f);
+        set (pid::snode (1, "on"), 1.0f); set (pid::snode (1, "freq"), 6000.0f); set (pid::snode (1, "q"), 0.6f); set (pid::snode (1, "gain"), -10.0f);
         set (pid::snode (1, "link"), 0.0f); set (pid::snode (1, "rel"), 120.0f); set (pid::snode (1, "thr"), 4.5f); set (pid::snode (1, "adapt"), 30.0f);
         set (pid::snode (2, "on"), 1.0f); set (pid::snode (2, "freq"), 600.0f); set (pid::snode (2, "active"), 0.0f);
 

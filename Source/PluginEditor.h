@@ -41,6 +41,18 @@ struct Segment : juce::Component
     std::unique_ptr<juce::ParameterAttachment> att;
 };
 
+/** A typed value for a parameter (no knob): click, type, Enter. */
+struct ValueBox : juce::Component
+{
+    ValueBox();
+    void bind (juce::AudioProcessorValueTreeState&, const juce::String& id);
+    void resized() override { label.setBounds (getLocalBounds()); }
+
+    juce::Label label;
+    juce::RangedAudioParameter* param = nullptr;
+    std::unique_ptr<juce::ParameterAttachment> att;
+};
+
 /** Small square button with a drawn undo / redo arrow. */
 struct UndoRedoButton : juce::Button
 {
@@ -95,21 +107,20 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> scAtt, deltaAtt;
 
     // node panel
-    juce::Label pointTitle, attackLabel, sustainLabel, detLabel;
+    juce::Label pointTitle, gainLabel, detLabel;
+    ValueBox gainBox;
     juce::OwnedArray<juce::TextButton> pointBtns;
     juce::TextButton activeBtn { "ACTIVE" }, linkBtn { "LINK TO GLOBAL" };
-    Segment attackMode { { { "CUT", 0.0f }, { "BOOST", 1.0f } } };
-    Segment sustainMode { { { "CUT", 0.0f }, { "BOOST", 1.0f } } };
     Segment detSel { { { "LEVEL", 0.0f }, { "FLUX", 1.0f } } };
-    // row A: frequency, Q, attack, sustain, focus; row B: attack time, release time, threshold, adapt
-    std::array<Knob, 5> rowA;
+    // row A: frequency, Q, focus; row B: attack time, release time, threshold, adapt
+    std::array<Knob, 3> rowA;
     std::array<Knob, 4> rowB;
 
     // global panel: row A attack time, release, threshold, adapt; row B lookahead, mix, output
     std::array<Knob, 4> globalA;
     std::array<Knob, 3> globalB;
 
-    int shownEngine = -1, selNode = 0, selSpec = 0, shownA = -1, shownS = -1, shownLink = -1;
+    int shownEngine = -1, selNode = 0, selSpec = 0, shownLink = -1;
     juce::String shownSkin;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TranscendEditor)
