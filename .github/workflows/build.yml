@@ -57,6 +57,20 @@ jobs:
           if [ -d "$A/AU/Transcend.component" ]; then cp -R "$A/AU/Transcend.component" dist/; fi
           if [ -d "$A/VST" ]; then cp -R "$A/VST/." dist/; fi
           cp README.md dist/
+          if [ "$RUNNER_OS" == "macOS" ]; then
+            # Ad-hoc sign each bundle (no Apple developer ID needed), check the signature, and
+            # wrap the bundles with ditto: GitHub's artifact zip drops file permissions, which
+            # breaks macOS bundles ("is damaged"). The inner zip keeps them intact.
+            cd dist
+            for b in Transcend.vst3 Transcend.component; do
+              [ -d "$b" ] || continue
+              codesign --force --deep --sign - "$b"
+              codesign --verify --deep --strict --verbose=2 "$b"
+            done
+            ditto -c -k --keepParent Transcend.vst3 Transcend-VST3-macOS.zip
+            if [ -d Transcend.component ]; then ditto -c -k --keepParent Transcend.component Transcend-AU-macOS.zip; fi
+            rm -rf Transcend.vst3 Transcend.component
+          fi
 
       - uses: actions/upload-artifact@v4
         with:

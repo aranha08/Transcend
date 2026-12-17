@@ -193,11 +193,19 @@ Without a license, don't distribute VST2 builds.
 
 ### macOS note
 
-CI builds are not code-signed. On another Mac, remove the quarantine flag after copying the plugin:
+CI builds are signed ad-hoc, not with an Apple Developer ID, so macOS blocks a downloaded copy and may call it "damaged". The macOS artifact holds `Transcend-VST3-macOS.zip` and `Transcend-AU-macOS.zip`. Unzip them by double-clicking, copy the plugins to `~/Library/Audio/Plug-Ins/VST3` and `~/Library/Audio/Plug-Ins/Components`, then remove the quarantine flag:
 
 ```bash
-xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/Transcend.vst3
+xattr -cr ~/Library/Audio/Plug-Ins/VST3/Transcend.vst3 ~/Library/Audio/Plug-Ins/Components/Transcend.component
 ```
+
+If a host still reports the plugin as damaged, re-sign it locally:
+
+```bash
+codesign --force --deep --sign - ~/Library/Audio/Plug-Ins/VST3/Transcend.vst3
+```
+
+Distributing to other people without these steps needs an Apple Developer ID certificate and notarization.
 
 ## Licensing
 
