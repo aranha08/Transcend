@@ -153,7 +153,7 @@ struct Shaper
 /** Lock-free history of one node's detection, written by the audio thread, read by the GUI. */
 struct Scope
 {
-    static constexpr int size = 2048;
+    static constexpr int size = 1024; // > 3 s at one point per 5 ms
     struct Point { std::atomic<float> rise { 0.0f }, thr { 0.0f }, gain { 0.0f }; };
 
     std::array<Point, size> data {};

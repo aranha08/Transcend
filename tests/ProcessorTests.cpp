@@ -8,7 +8,8 @@
 void runBenchOnly (int engine, int os)
 {
     using namespace juce;
-    TranscendProcessor p;
+    auto pPtr = std::make_unique<TranscendProcessor>();
+        auto& p = *pPtr;
     auto set = [&] (const String& id, float v) { auto* prm = p.apvts.getParameter (id); prm->setValueNotifyingHost (prm->convertTo0to1 (v)); };
     set (pid::engine, (float) engine);
     set (pid::oversampling, (float) os);
@@ -44,6 +45,8 @@ int runProcessorTests()
     };
 
     std::printf ("Processor (latency / mix / delta)\n");
+    // Windows gives a program 1 MB of stack: keep the processor small enough to live there too
+    check (sizeof (TranscendProcessor) < 256 * 1024, "processor object is " + String ((int) (sizeof (TranscendProcessor) / 1024)) + " KB (limit 256 KB)");
     const double fs = 48000.0;
     const int block = 256, total = block * 188;
 
@@ -55,7 +58,8 @@ int runProcessorTests()
 
     auto runCase = [&] (int engine, int os, float mix, bool delta, bool zeroAmounts, double& errDb, int& latency)
     {
-        TranscendProcessor p;
+        auto pPtr = std::make_unique<TranscendProcessor>();
+        auto& p = *pPtr;
         set (p, pid::engine, (float) engine);
         set (p, pid::oversampling, (float) os);
         set (p, pid::mix, mix);
@@ -135,7 +139,8 @@ int runProcessorTests()
     std::printf ("CPU (stereo, 48 kHz, 512-sample blocks; %% of one core)\n");
     auto bench = [&] (const String& label, int engine, int os, int res, bool specNodes = false)
     {
-        TranscendProcessor p;
+        auto pPtr = std::make_unique<TranscendProcessor>();
+        auto& p = *pPtr;
         for (int i = 0; specNodes && i < pid::numNodes; ++i)
         {
             set (p, pid::snode (i, "on"), 1.0f);
@@ -183,7 +188,8 @@ int runProcessorTests()
     std::printf ("Per node / band dynamics\n");
     auto render = [&] (int engine, std::function<void (TranscendProcessor&)> setup)
     {
-        TranscendProcessor p;
+        auto pPtr = std::make_unique<TranscendProcessor>();
+        auto& p = *pPtr;
         set (p, pid::engine, (float) engine);
         set (p, pid::oversampling, 0.0f);
         // a typical setup (the defaults are neutral): two nodes, one boosting the attack, one cutting attack and sustain
@@ -257,7 +263,8 @@ int runProcessorTests()
     // ---- a fresh instance changes nothing (no node placed, no band amount)
     for (int engine : { (int) pid::spectral, (int) pid::nodes })
     {
-        TranscendProcessor p;
+        auto pPtr = std::make_unique<TranscendProcessor>();
+        auto& p = *pPtr;
         // Nodes at 1x: the oversampler's filters (by design) remove white-noise content above 20 kHz
         if (engine != pid::spectral) { set (p, pid::engine, (float) engine); set (p, pid::oversampling, 0.0f); }
         else check ((int) p.apvts.getRawParameterValue (pid::engine)->load() == pid::spectral, "the default engine is Spectral");
@@ -296,10 +303,12 @@ int runProcessorTests()
         param ("sensitivity", 55.0f); // threshold 5.95 dB (5.9 or 6.0 on the 0.1 dB grid)
         param ("n1_on", 1.0f); param ("n1_freq", 3000.0f); param ("n1_mode", 2.0f); param ("n1_cut", 9.0f); param ("n1_boost", 4.0f);
         param ("n2_on", 1.0f); param ("n2_mode", 0.0f); param ("n2_cut", 7.0f);
-        TranscendProcessor tmp;
+        auto tmpPtr = std::make_unique<TranscendProcessor>();
+        auto& tmp = *tmpPtr;
         MemoryBlock mb;
         tmp.copyXmlToBinary (*st, mb);
-        TranscendProcessor q;
+        auto qPtr = std::make_unique<TranscendProcessor>();
+        auto& q = *qPtr;
         q.setStateInformation (mb.getData(), (int) mb.getSize());
         auto val = [&] (const String& id) { return q.apvts.getRawParameterValue (id)->load(); };
         check (val (pid::engine) == (float) pid::nodes, "1.0 Multiband session opens in the Nodes engine");
@@ -314,7 +323,8 @@ int runProcessorTests()
         // the current version round-trips unchanged
         MemoryBlock mb2;
         q.getStateInformation (mb2);
-        TranscendProcessor r;
+        auto rPtr = std::make_unique<TranscendProcessor>();
+        auto& r = *rPtr;
         r.setStateInformation (mb2.getData(), (int) mb2.getSize());
         check (r.apvts.getRawParameterValue (pid::node (0, "aGain"))->load() == val (pid::node (0, "aGain"))
                && r.apvts.getRawParameterValue (pid::release)->load() == val (pid::release), "a 1.1 session reloads unchanged");
@@ -323,7 +333,8 @@ int runProcessorTests()
     // ---- undo / redo
     std::printf ("Undo / redo\n");
     {
-        TranscendProcessor p;
+        auto pPtr = std::make_unique<TranscendProcessor>();
+        auto& p = *pPtr;
         auto* freq = p.apvts.getParameter (pid::node (0, "freq"));
         auto* q = p.apvts.getParameter (pid::node (0, "q"));
         auto gesture = [] (RangedAudioParameter* prm, float v)

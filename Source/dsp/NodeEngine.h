@@ -11,6 +11,7 @@
 #include "DspCore.h"
 #include <array>
 #include <atomic>
+#include <memory>
 
 namespace tr
 {
@@ -153,8 +154,8 @@ public:
 
     /** Current gain (dB) of each node for the GUI. */
     std::array<std::atomic<float>, maxNodes> meter {};
-    /** Detection history of each node for the GUI. */
-    std::array<Scope, maxNodes> scope;
+    /** Detection history of each node for the GUI (on the heap: it is large). */
+    std::unique_ptr<Scope[]> scope { new Scope[maxNodes] };
 
 private:
     struct Node

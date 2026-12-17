@@ -333,7 +333,8 @@ int main (int argc, char** argv)
     //==========================================================================
     std::printf ("Nodes engine\n");
     {
-        NodeEngine eng;
+        auto engPtr = std::make_unique<NodeEngine>();
+        auto& eng = *engPtr;
         eng.prepare (fs, 512);
         eng.setLookahead (48);
         for (int i = 0; i < 8; ++i) eng.setNode (i, node (100.0f * (float) (i + 1), 2.0f, 0.0f, 0.0f, dyn));
@@ -345,7 +346,8 @@ int main (int argc, char** argv)
     {
         auto in = makeDrums (n);
         double p0, r0; measure (in, 0, p0, r0);
-        NodeEngine eng;
+        auto engPtr = std::make_unique<NodeEngine>();
+        auto& eng = *engPtr;
         eng.prepare (fs, 512);
         eng.setLookahead (48);
         eng.setNode (0, node (3000.0f, 0.7f, -12.0f, 0.0f, dyn));
@@ -361,7 +363,8 @@ int main (int argc, char** argv)
         auto in = makeSteps (n);
         auto both = [&] (Dynamics lowNode, Dynamics highNode, double& lowE, double& highE)
         {
-            NodeEngine eng;
+            auto engPtr = std::make_unique<NodeEngine>();
+        auto& eng = *engPtr;
             eng.prepare (fs, 512);
             eng.setLookahead (48);
             eng.setNode (0, node (300.0f, 1.0f, -12.0f, 0.0f, lowNode));
@@ -382,7 +385,8 @@ int main (int argc, char** argv)
     }
     {
         auto tone = mono (n, [] (int i) { return 0.1f * std::sin (2 * kPi * 1000.0f * (float) i / (float) fs); });
-        NodeEngine eng;
+        auto engPtr = std::make_unique<NodeEngine>();
+        auto& eng = *engPtr;
         eng.prepare (fs, 512);
         eng.setLookahead (48);
         eng.setNode (0, node (1000.0f, 1.0f, 0.0f, -12.0f, dyn));
@@ -392,7 +396,8 @@ int main (int argc, char** argv)
         CHECK (db (err) < -90.0, "sustain -12 dB on a steady tone: untouched (%.1f dBFS)", db (err));
 
         // switching a node on mid-stream: no burst on a steady sound
-        NodeEngine eng2;
+        auto eng2Ptr = std::make_unique<NodeEngine>();
+        auto& eng2 = *eng2Ptr;
         eng2.prepare (fs, 512);
         eng2.setLookahead (48);
         auto np = node (1000.0f, 1.0f, 24.0f, 24.0f, dyn);

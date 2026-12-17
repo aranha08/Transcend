@@ -117,8 +117,8 @@ public:
 
     /** Gain (dB) at log-spaced display frequencies 20 Hz..20 kHz. */
     std::array<std::atomic<float>, displayPoints> display {};
-    /** Detection history of each node for the GUI. */
-    std::array<Scope, maxNodes> scope;
+    /** Detection history of each node for the GUI (on the heap: it is large). */
+    std::unique_ptr<Scope[]> scope { new Scope[maxNodes] };
 
     static float displayFreq (int i) noexcept
     {
