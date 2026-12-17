@@ -1,7 +1,6 @@
 #pragma once
 
 #include "PluginProcessor.h"
-#include "gui/DetectionView.h"
 #include "gui/Display.h"
 #include "gui/LookAndFeel.h"
 
@@ -70,7 +69,6 @@ private:
     void toggleLink();
     void toggleActive();
     void setWithGesture (const juce::String& id, float value);
-    void updateDetectionView();
 
     /** Parameter ID of the selected node of the engine in use. */
     juce::String pointParam (const char* name) const;
@@ -87,7 +85,6 @@ private:
     } content;
 
     Display display;
-    DetectionView detection;
 
     // header
     Segment engineSel { { { "SPECTRAL", 0.0f }, { "NODES", 1.0f } } };

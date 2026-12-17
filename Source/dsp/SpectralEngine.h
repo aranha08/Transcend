@@ -288,7 +288,7 @@ private:
             {
                 const float r = rise[(size_t) k] + (nodeRise - rise[(size_t) k]) * f;
                 const float d = decay[(size_t) k] + (nodeDecay - decay[(size_t) k]) * f;
-                const float g = n.sh.step (n.gA[(size_t) k], n.gS[(size_t) k], r, d, n.p.attackDb, n.p.sustainDb);
+                const float g = n.sh.step (n.gA[(size_t) k], n.gS[(size_t) k], r, d, n.p.attackDb, n.p.sustainDb, dets[(size_t) k].present);
                 const float ww = n.w[(size_t) k] * n.fade;
                 acc[(size_t) k] += ww * g;
                 wsum[(size_t) k] += ww;

@@ -70,7 +70,8 @@ namespace ranges
 inline juce::NormalisableRange<float> gain() { return { 0.0f, 24.0f, 0.0f, 0.6f }; }
 inline juce::NormalisableRange<float> attack() { return { 0.05f, 100.0f, 0.0f, 0.3f }; }
 inline juce::NormalisableRange<float> release() { return { 5.0f, 1000.0f, 0.0f, 0.35f }; }
-inline juce::NormalisableRange<float> thresh() { return { 0.0f, 24.0f, 0.1f }; } // 0.1 dB grid
+// dB above the body; below 0 the threshold reaches into the body. 0.1 dB grid.
+inline juce::NormalisableRange<float> thresh() { return { -24.0f, 24.0f, 0.1f }; }
 inline juce::NormalisableRange<float> pct() { return { 0.0f, 100.0f }; }
 constexpr float attackDefault = 1.0f, releaseDefault = 80.0f, threshDefault = 6.0f;
 } // namespace ranges
@@ -97,7 +98,7 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
     { p.push_back (std::make_unique<AudioParameterBool> (ParameterID { id, 1 }, name, def)); };
 
     auto dbText = [] (float v) { return juce::String (v, 1) + " dB"; };
-    auto thrText = [] (float v) { return juce::String (v, 1) + " dB"; };
+    auto thrText = [] (float v) { return fmt::db (v); };
 
     // ---- global (the defaults are neutral: no node is placed, so a fresh instance changes nothing)
     ch (pid::engine, "Engine", pid::engineNames, pid::spectral);

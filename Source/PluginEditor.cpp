@@ -177,13 +177,12 @@ void TranscendEditor::Content::paint (Graphics& g)
     }
 }
 
-TranscendEditor::TranscendEditor (TranscendProcessor& p) : AudioProcessorEditor (p), proc (p), display (p), detection (p)
+TranscendEditor::TranscendEditor (TranscendProcessor& p) : AudioProcessorEditor (p), proc (p), display (p)
 {
     setLookAndFeel (&lnf);
     addAndMakeVisible (content);
 
     content.addAndMakeVisible (display);
-    content.addAndMakeVisible (detection);
     content.addAndMakeVisible (engineSel);
     engineSel.bind (proc.apvts, pid::engine);
 
@@ -267,7 +266,8 @@ TranscendEditor::TranscendEditor (TranscendProcessor& p) : AudioProcessorEditor 
     globalB[2].bind (proc.apvts, pid::output, "Output");
     globalA[0].slider.setTooltip ("How fast the gain reacts. Used by every linked node.");
     globalA[1].slider.setTooltip ("How fast the gain recovers. Used by every linked node.");
-    globalA[2].slider.setTooltip ("How far above its own body a sound must rise to count as a transient. Used by every linked node.");
+    globalA[2].slider.setTooltip ("How far above its own body a sound must rise to count as a transient (below 0 dB: into the body). "
+                                  "Used by every linked node.");
     globalA[3].slider.setTooltip ("Raises the threshold in dense passages. 0 = the threshold is exactly the line you set.");
     globalB[0].slider.setTooltip ("Nodes engine: delays the audio so the gain change lands on the very first sample of the attack (adds latency)");
 
@@ -332,9 +332,7 @@ void TranscendEditor::resized()
     engineSel.setBounds (Rectangle<int> (290, head.getY(), 220, head.getHeight()));
 
     r.reduce (18, 0);
-    display.setBounds (r.removeFromTop (300));
-    r.removeFromTop (6);
-    detection.setBounds (r.removeFromTop (96));
+    display.setBounds (r.removeFromTop (402));
     r.removeFromTop (14);
     auto bottom = r.withTrimmedBottom (18);
 
@@ -540,31 +538,13 @@ void TranscendEditor::rebuildPointPanel()
     }
     rowB[0].slider.setTooltip ("How fast this node's gain reacts");
     rowB[1].slider.setTooltip ("How fast this node's gain recovers");
-    rowB[2].slider.setTooltip ("How far above its own body a sound must rise to count as a transient (also: drag the line in the strip above)");
+    rowB[2].slider.setTooltip ("How far above its own body a sound must rise to count as a transient. Below 0 dB the threshold "
+                               "reaches into the body, so the body is treated too. Also: drag the node's bar on the analyzer.");
     rowB[3].slider.setTooltip ("Raises the threshold in dense passages. 0 = the threshold is exactly the line you set.");
     linkBtn.setToggleState (linked, dontSendNotification);
     linkBtn.setTooltip (linked ? "On: this node follows the global attack, release, threshold and adapt. Click to give it its own."
                                : "Off: this node uses its own attack, release, threshold and adapt. Click to follow the global values again.");
-    updateDetectionView();
     resized();
-}
-
-void TranscendEditor::updateDetectionView()
-{
-    auto& s = proc.apvts;
-    const bool linked = s.getRawParameterValue (pointParam ("link"))->load() > 0.5f;
-    const bool isSpec = shownEngine == pid::spectral;
-    detection.node = selected();
-    detection.placed = s.getRawParameterValue (pointParam ("on"))->load() > 0.5f;
-    detection.linked = linked;
-    detection.thresholdId = linked ? pid::thresh : pointParam ("thr");
-    detection.boostColour = s.getRawParameterValue (pointParam ("aMode"))->load() > 0.5f;
-    String det = "LEVEL";
-    if (isSpec)
-        det = s.getRawParameterValue (pointParam ("det"))->load() > 0.5f ? "FLUX" : "LEVEL";
-    const bool on = s.getRawParameterValue (pointParam ("active"))->load() > 0.5f;
-    detection.caption = "NODE " + String (selected() + 1) + "  DETECTION (" + det + ")" + (on ? "" : "  BYPASSED")
-                      + "    rise above the body, dB";
 }
 
 void TranscendEditor::timerCallback()
@@ -603,7 +583,6 @@ void TranscendEditor::timerCallback()
 
     // display selection may change from the display itself
     if (display.selectedNode != selected()) selectNode (display.selectedNode);
-    updateDetectionView();
 
     // a session or preset recalled with a different skin
     const auto savedSkin = s.state.getProperty (skinProperty).toString();

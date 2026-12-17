@@ -153,13 +153,13 @@ static Buf makeSteps (int n)
 }
 
 /** Energy of (in - out) around f, after the first 0.5 s (detectors start from silence), relative to the input there. */
-static double removedAt (const Buf& in, const Buf& out, int lat, float f, float width = 1.0f)
+static double removedAt (const Buf& in, const Buf& out, int lat, float f, float width = 1.0f, size_t skip = 24000)
 {
-    std::vector<float> diff (in[0].size() - (size_t) lat - 24000), ref (diff.size());
+    std::vector<float> diff (in[0].size() - (size_t) lat - skip), ref (diff.size());
     for (size_t i = 0; i < diff.size(); ++i)
     {
-        diff[i] = in[0][i + 24000] - out[0][i + 24000 + (size_t) lat];
-        ref[i] = in[0][i + 24000];
+        diff[i] = in[0][i + skip] - out[0][i + skip + (size_t) lat];
+        ref[i] = in[0][i + skip];
     }
     return bandEnergy (diff, f, width) / (bandEnergy (ref, f, width) + 1e-30);
 }
@@ -329,6 +329,21 @@ int main (int argc, char** argv)
         CHECK (tenLog (r300) - tenLog (r20) > 2.0, "release 300 ms treats %.1f dB more than 20 ms", tenLog (r300) - tenLog (r20));
     }
     {
+        // a threshold below 0 dB reaches into the body: a steady tone is treated; above 0 it isn't.
+        // Measured from 2 s on: the tone appearing out of silence is a real onset, and its release must have passed.
+        auto tone = mono (n, [] (int i) { return 0.1f * std::sin (2 * kPi * 1000.0f * (float) i / (float) fs); });
+        auto level = [&] (float thr)
+        {
+            auto eng = std::make_unique<SpectralEngine>();
+            eng->prepare (fs);
+            eng->setNode (0, node (1000.0f, 1.0f, -12.0f, 0.0f, { 1.0f, 80.0f, thr, 0.0f }));
+            auto out = runEngine (*eng, tone);
+            return tenLog (removedAt (tone, out, eng->getLatency(), 1000.0f, 0.5f, 96000));
+        };
+        const double above = level (6.0f), into = level (-6.0f);
+        CHECK (above < -80.0 && into > -10.0, "steady tone: threshold +6 dB leaves it (%.1f dB), -6 dB (into the body) treats it (%.1f dB)", above, into);
+    }
+    {
         // switching a node on mid-stream: detectors stay warm, the node fades in: no burst on a steady sound
         auto tone = mono (n, [] (int i) { return 0.1f * std::sin (2 * kPi * 1000.0f * (float) i / (float) fs); });
         auto eng = std::make_unique<SpectralEngine>();
@@ -422,6 +437,17 @@ int main (int argc, char** argv)
         double err = 0;
         for (int i = n / 4; i < n; ++i) err = std::max (err, (double) std::abs (out[0][(size_t) i] - tone[0][(size_t) (i - 48)]));
         CHECK (db (err) < -90.0, "sustain -12 dB on a steady tone: untouched (%.1f dBFS)", db (err));
+
+        // a threshold below 0 dB reaches into the body
+        {
+            auto e3 = std::make_unique<NodeEngine>();
+            e3->prepare (fs, 512);
+            e3->setLookahead (48);
+            e3->setNode (0, node (1000.0f, 1.0f, -12.0f, 0.0f, { 1.0f, 80.0f, -6.0f, 0.0f }));
+            auto o3 = runEngine (*e3, tone);
+            const double into = tenLog (removedAt (tone, o3, 48, 1000.0f, 0.5f, 96000));
+            CHECK (into > -10.0, "steady tone, threshold -6 dB (into the body): treated (%.1f dB)", into);
+        }
 
         // switching a node on mid-stream: no burst on a steady sound
         auto eng2Ptr = std::make_unique<NodeEngine>();

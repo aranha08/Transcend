@@ -30,7 +30,7 @@ Double-click the display to add a node; double-click a node to remove it. Every 
 | **Sustain** + **CUT / BOOST** | How much the body after the transient is cut or boosted, 0–24 dB. Clicks into 0 dB. Steady sounds are never touched: only a body that is dying away counts as sustain. |
 | **Attack Time** | How fast the gain reacts. |
 | **Release** | How fast the gain recovers. A long release holds the treatment. |
-| **Threshold** | How far above its own body (dB) a sound must rise to count as a transient. Drag the line in the detection strip (0.1 dB steps). |
+| **Threshold** (−24 to +24 dB) | How far above its own body a sound must rise to count as a transient. Below 0 dB the threshold reaches into the body, so the body is treated too, more the deeper it goes. Drag the node's bar on the analyzer (0.1 dB steps). |
 | **Adapt** | Raises the threshold automatically in dense passages, so busy parts don't trigger constantly. Clicks into 0 %, where the threshold is exactly the line you set. |
 | **LINK TO GLOBAL** | On (default): Attack Time, Release, Threshold and Adapt follow the global values. Off: the node uses its own, starting from the global values. |
 | **ACTIVE** | Bypass the node without losing its settings. Also: the power icon on the node's label, Alt/Option-click on the node, or the right-click menu. Switching fades over 20 ms and never clicks. |
@@ -54,15 +54,15 @@ Each detection point (an FFT bin, or a Nodes-engine band) follows its level thre
 
 **Rise** = fast − body is the transient: how far the sound jumps above its own body. Above the threshold, it drives the Attack gain. **Decay** = tail − body is the sustain phase: how fast the body is dying away. It drives the Sustain gain, which lets go at attack speed when a new transient arrives, so a sustain cut never dulls the next hit. A steady sound has rise = decay = 0 and is never touched.
 
-### Detection strip
+### Threshold bars
 
-Under the spectrum, a strip scrolls the selected node's detection over the last 3 seconds:
+Every node has a bar on the analyzer, across its region (half-height width). The bar rides on the region's body level, as drawn, and sits threshold dB above it, so the peaks poking out above the bar are the transients the node treats.
 
-- the rise (dB above the body);
-- the threshold line: drag it, Shift = fine, double-click = default. While the node is linked, it sets the global threshold;
-- the adaptive threshold, dashed, when Adapt is on;
-- the detected transients, highlighted;
-- the gain the node applies, as bars along the bottom.
+- Drag the bar up or down: 0.1 dB steps, Shift = fine, double-click = default.
+- Below the body (threshold under 0 dB), the body is treated as well.
+- A linked node's bar moves the global threshold; its label says GLOBAL.
+- When Adapt is on, a dashed bar shows where the threshold has moved to.
+- Silence (below about −70 dBFS) is never treated, wherever the bar is.
 
 ## Global controls
 
@@ -115,6 +115,7 @@ Pick a skin from the menu in the header: **Midnight**, **Daylight**, **Ocean**, 
   - Flux ignores vibrato that the Level detector would treat (about 10 dB less treatment).
   - Focus at 100 % makes a whole node react to a transient in part of its region.
   - Threshold, Adapt and Release each change the amount of treatment as expected.
+  - A threshold below 0 dB treats a steady tone's body; at +6 dB the same tone is left untouched (−146 dB).
   - Per-node timing and threshold are independent of the other nodes.
 - **Clean switching.** Turning on a node with +24 dB attack and sustain during a steady tone deviates less than −130 dB, with no burst. A bypassed node is bit-identical to no node.
 - **Latency is exact** for every engine and oversampling factor. With Mix at 0 % the output equals the dry signal sample for sample, and Delta with neutral nodes is silent.
@@ -132,7 +133,7 @@ Pick a skin from the menu in the header: **Midnight**, **Daylight**, **Ocean**, 
 
 - **New detection:** transient and sustain per node, with Attack/Sustain gains (each CUT/BOOST), Attack Time, Release, Threshold (dB) and Adapt.
 - **Spectral nodes:** up to 8 nodes shape the Spectral engine region by region, with a Level/Flux detector and Focus.
-- **Detection strip** with a draggable threshold line per node.
+- **Threshold bars** on the analyzer: one per node, draggable, reaching into the body below 0 dB (threshold range −24 to +24 dB).
 - **Neutral by default:** no nodes at start, and new nodes at 0 dB. Nothing outside a node is processed.
 - **Bypass on the node:** power icon, Alt/Option-click, right-click menu or the ACTIVE button. Switching is click-free.
 - **Skins** and **undo / redo**.

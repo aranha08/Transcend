@@ -111,7 +111,7 @@ public:
                     }
                     n.det.process (pw, coefs);
                     n.sh.updateThreshold (n.det.rise, n.p.dyn, coefs);
-                    n.g = n.sh.step (n.gA, n.gS, n.det.rise, n.det.decay, n.p.attackDb, n.p.sustainDb);
+                    n.g = n.sh.step (n.gA, n.gS, n.det.rise, n.det.decay, n.p.attackDb, n.p.sustainDb, n.det.present);
                     n.targetA = std::exp (n.g * 0.05756462732485115f); // 10^(dB/40)
                     n.feed.add (scope[i], n.det.rise, n.sh.effThr, n.g * n.fade, dt);
                 }

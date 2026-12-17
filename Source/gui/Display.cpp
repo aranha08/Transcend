@@ -13,6 +13,7 @@ constexpr float specTop = 6.0f, specBottom = -90.0f;
 Display::Display (TranscendProcessor& p) : proc (p)
 {
     fftData.assign ((size_t) fftSize * 2, 0.0f);
+    bodyDisp.fill (specBottom);
     setOpaque (true);
     startTimerHz (40);
 }
@@ -106,6 +107,21 @@ void Display::timerCallback()
         d = std::abs (v) > std::abs (d) ? v : d + (v - d) * 0.18f;
     };
     for (int i = 0; i < pid::numNodes; ++i) follow (nodeGainDisp[(size_t) i], proc.nodeMeter[(size_t) i].load());
+
+    // body level of each node's region, as drawn: the input spectrum's power average over the
+    // region, followed slowly upwards and faster downwards, so the transients poke out above it
+    if (! specIn.empty())
+        for (int i = 0; i < pid::numNodes; ++i)
+        {
+            const auto span = nodeSpan (i);
+            const int c0 = jlimit (0, (int) specIn.size() - 1, (int) (span.getStart() - plot.getX()));
+            const int c1 = jlimit (c0, (int) specIn.size() - 1, (int) (span.getEnd() - plot.getX()));
+            double acc = 0.0;
+            for (int c = c0; c <= c1; ++c) acc += std::pow (10.0, specIn[(size_t) c] * 0.1);
+            const float level = (float) (10.0 * std::log10 (acc / (double) (c1 - c0 + 1) + 1e-30));
+            float& b = bodyDisp[(size_t) i];
+            b += (level - b) * (level > b ? 0.06f : 0.25f);
+        }
     for (int i = 0; i < tr::SpectralEngine::displayPoints; ++i)
         follow (specGainDisp[(size_t) i], proc.spectral.display[(size_t) i].load());
 
@@ -122,8 +138,8 @@ void Display::paint (Graphics& g)
 
     switch ((int) pv (pid::engine))
     {
-        case pid::spectral: paintSpectral (g); paintNodes (g, true); break;
-        default: paintNodes (g, false); break;
+        case pid::spectral: paintSpectral (g); paintThresholds (g); paintNodes (g, true); break;
+        default: paintThresholds (g); paintNodes (g, false); break;
     }
 
     g.setColour (sk.panelEdge);
@@ -345,7 +361,7 @@ void Display::paintNodes (Graphics& g, bool spectral)
 
     g.setColour (sk.screenDim);
     g.setFont (panelFont (11.0f, false));
-    g.drawText ("drag: frequency (Shift = fine)   wheel: Q   double-click: add / remove node   Alt-click or power icon: bypass   right-click: menu",
+    g.drawText ("drag: frequency (Shift = fine)   wheel: Q   double-click: add / remove node   Alt-click or power icon: bypass   right-click: menu   bar: threshold",
                 plot.reduced (8.0f, 6.0f), Justification::topLeft);
 
     // nothing placed yet: the plugin passes audio through untouched
@@ -389,6 +405,83 @@ void Display::paintSpectral (Graphics& g)
 }
 
 //==============================================================================
+Range<float> Display::nodeSpan (int i) const
+{
+    const float f0 = pv (nid (i, "freq")), q = jmax (0.05f, pv (nid (i, "q")));
+    const float bwOct = 2.0f / std::log (2.0f) * std::asinh (1.0f / (2.0f * q)); // nodeWeight's half-height width
+    const float lo = xForFreq (f0 * std::pow (2.0f, -0.5f * bwOct)), hi = xForFreq (f0 * std::pow (2.0f, 0.5f * bwOct));
+    return { lo, jmax (lo + 24.0f, hi) };
+}
+
+float Display::barY (int i, float thrDb) const
+{
+    return jlimit (plot.getY() + 2.0f, plot.getBottom() - 2.0f, yForSpec (bodyDisp[(size_t) i] + thrDb));
+}
+
+int Display::hitThreshold (Point<float> p) const
+{
+    // the selected node first, so overlapping bars stay reachable
+    for (int k = -1; k < pid::numNodes; ++k)
+    {
+        const int i = k < 0 ? selectedNode : k;
+        if (i < 0 || ! placed (i)) continue;
+        if (nodeSpan (i).expanded (4.0f).contains (p.x) && std::abs (p.y - barY (i, pv (thrId (i)))) < 6.0f)
+            return i;
+    }
+    return -1;
+}
+
+void Display::paintThresholds (Graphics& g)
+{
+    const auto& sk = skinOf (*this);
+    for (int k = 0; k <= pid::numNodes; ++k)
+    {
+        // the selected node's bar last, on top
+        const int i = k < pid::numNodes ? (k == selectedNode ? -1 : k) : selectedNode;
+        if (i < 0 || ! placed (i)) continue;
+        const bool sel = i == selectedNode, on = active (i);
+        const bool hot = i == hoverThr || (drag == Drag::threshold && dragIndex == i);
+        const auto span = nodeSpan (i);
+        const float thr = pv (thrId (i));
+        const float y = barY (i, thr);
+        const auto accent = pv (nid (i, "aMode")) > 0.5f ? sk.boost : sk.cut;
+        const auto c = on ? accent : sk.screenDim;
+
+        // where Adapt has moved the threshold (from the engine's detection history)
+        float rv, effThr, gv;
+        proc.scope (i).read (0, rv, effThr, gv);
+        if (on && std::abs (effThr - thr) > 0.05f)
+        {
+            const float ya = barY (i, effThr);
+            const float dashes[] = { 4.0f, 3.0f };
+            g.setColour (c.withAlpha (0.7f));
+            g.drawDashedLine (Line<float> (span.getStart(), ya, span.getEnd(), ya), dashes, 2, 1.3f);
+        }
+
+        g.setColour (c.withAlpha (hot ? 1.0f : (sel ? 0.95f : 0.6f)));
+        g.drawLine (span.getStart(), y, span.getEnd(), y, hot ? 3.0f : (sel ? 2.2f : 1.5f));
+        // end caps
+        g.drawLine (span.getStart(), y - 4.0f, span.getStart(), y + 4.0f, 1.5f);
+        g.drawLine (span.getEnd(), y - 4.0f, span.getEnd(), y + 4.0f, 1.5f);
+
+        if (sel || hot)
+        {
+            const bool linked = pv (nid (i, "link")) > 0.5f;
+            const String t = "THR " + fmt::db (thr) + (linked ? " (GLOBAL)" : "");
+            // at the bar's right end, away from the node's own label above its handle
+            const float w = linked ? 136.0f : 88.0f;
+            auto box = Rectangle<float> (w, 16.0f).withPosition (span.getEnd() - w, y - 19.0f).constrainedWithin (plot);
+            if (labelShown (i) && box.intersects (labelBox (i)))
+                box = box.withY (y + 4.0f).constrainedWithin (plot); // below the bar if the node's label is in the way
+            g.setColour (sk.lcd.withAlpha (0.85f));
+            g.fillRoundedRectangle (box, 3.0f);
+            g.setColour (sk.lcdText);
+            g.setFont (monoFont (11.0f));
+            g.drawText (t, box, Justification::centred);
+        }
+    }
+}
+
 int Display::hitNode (Point<float> p) const
 {
     const float cy = yForGain (0.0f);
@@ -444,16 +537,18 @@ void Display::mouseMove (const MouseEvent& e)
     juce::ignoreUnused (engine);
     hoverPos = e.position;
     hoverNode = hasNodes ? hitNode (e.position) : -1;
+    hoverThr = hoverNode < 0 ? hitThreshold (e.position) : -1;
     bool overPower = false;
     if (hasNodes)
         for (int i = 0; i < pid::numNodes; ++i)
             overPower = overPower || (labelShown (i) && powerRect (i).contains (e.position));
     setMouseCursor (overPower ? MouseCursor::PointingHandCursor
                     : hoverNode >= 0 ? MouseCursor::DraggingHandCursor
-                                        : MouseCursor::NormalCursor);
+                    : hoverThr >= 0  ? MouseCursor::UpDownResizeCursor
+                                     : MouseCursor::NormalCursor);
 }
 
-void Display::mouseExit (const MouseEvent&) { hoverNode = -1; hoverPos = {}; }
+void Display::mouseExit (const MouseEvent&) { hoverNode = hoverThr = -1; hoverPos = {}; }
 
 void Display::mouseDown (const MouseEvent& e)
 {
@@ -482,6 +577,16 @@ void Display::mouseDown (const MouseEvent& e)
             dragIndex = n;
             dragParam = nid (n, "freq");
         }
+        else if (const int t = hitThreshold (e.position); t >= 0)
+        {
+            selectedNode = t;
+            if (onSelectNode) onSelectNode (t);
+            drag = Drag::threshold;
+            dragIndex = t;
+            dragParam = thrId (t);
+            dragStartDb = pv (dragParam);
+            dragStartY = e.position.y;
+        }
     }
 
     if (drag != Drag::none)
@@ -498,6 +603,16 @@ void Display::mouseDrag (const MouseEvent& e)
     if (drag == Drag::none) return;
     auto* p = param (dragParam);
     if (p == nullptr) return;
+
+    if (drag == Drag::threshold)
+    {
+        // on the spectrum's dB scale; 0.1 dB grid (the parameter's own step), Shift = fine
+        const float perPixel = (specTop - specBottom) / plot.getHeight() * (e.mods.isShiftDown() ? 0.1f : 1.0f);
+        const float db = jlimit (-24.0f, 24.0f, dragStartDb + (dragStartY - e.position.y) * perPixel);
+        p->setValueNotifyingHost (p->convertTo0to1 (p->getNormalisableRange().snapToLegalValue (db)));
+        if (e.mods.isShiftDown()) { dragStartDb = pv (dragParam); dragStartY = e.position.y; }
+        return;
+    }
 
     float f;
     if (e.mods.isShiftDown())
@@ -526,6 +641,17 @@ void Display::mouseDoubleClick (const MouseEvent& e)
     const int engine = (int) pv (pid::engine);
     if (engine != pid::nodes && engine != pid::spectral) return;
     const int n = hitNode (e.position);
+    if (n < 0)
+        if (const int t = hitThreshold (e.position); t >= 0)
+        {
+            if (auto* p = param (thrId (t)))
+            {
+                p->beginChangeGesture();
+                p->setValueNotifyingHost (p->getDefaultValue());
+                p->endChangeGesture();
+            }
+            return;
+        }
     if (n >= 0)
     {
         UndoHistory::Group group (proc.undo, "Remove Node " + String (n + 1));

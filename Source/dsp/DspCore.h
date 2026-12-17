@@ -40,6 +40,7 @@ struct Dynamics
     float attackMs = 1.0f;     // how fast the gain moves away from 0 dB
     float releaseMs = 80.0f;   // how fast it returns
     float thresholdDb = 6.0f;  // how far above its body a sound must rise to count as a transient
+                               // (below 0 the threshold goes into the body: the body is treated too)
     float adapt = 0.0f;        // 0..1: raises the threshold in dense passages
 };
 
@@ -91,6 +92,7 @@ struct PointDetector
 {
     float ef = 0.0f, fDb = -120.0f, bodyDb = -120.0f, tailDb = -120.0f;
     float rise = 0.0f, decay = 0.0f;
+    bool present = false; // above the gate (≈ -70 dBFS): silence is never treated
 
     void reset() noexcept { *this = {}; }
 
@@ -102,7 +104,8 @@ struct PointDetector
         fDb = std::max (-120.0f, powerToDb (ef));
         bodyDb = fDb + (bodyDb - fDb) * (fDb > bodyDb ? c.bodyAtt : c.bodyRel);
         tailDb = bodyDb > tailDb ? bodyDb : bodyDb + (tailDb - bodyDb) * c.tail;
-        if (ef < c.gate) { rise = decay = 0.0f; return; }
+        present = ef >= c.gate;
+        if (! present) { rise = decay = 0.0f; return; }
         rise = fDb - bodyDb;
         decay = tailDb - bodyDb;
     }
@@ -131,16 +134,16 @@ struct Shaper
     }
 
     /**
-        One detection step. Two gain states (dB):
+        One detection step (`present`: the point is above the gate). Two gain states (dB):
           gA follows the transient amount t (rise above the threshold) x attack gain;
           gS follows the sustain amount s (the body dying away by more than 1 dB) x sustain gain.
         Each moves away from 0 dB at the attack time and back at the release time, so Release
         holds the treatment. gS also lets go at the attack time as soon as a new transient
         arrives, so a sustain cut never dulls the next hit. Returns the total gain (dB).
     */
-    float step (float& gA, float& gS, float rise, float decay, float attackDb, float sustainDb) const noexcept
+    float step (float& gA, float& gS, float rise, float decay, float attackDb, float sustainDb, bool present = true) const noexcept
     {
-        const float t = rise > effThr ? 1.0f - std::exp (-(rise - effThr) * 0.25f) : 0.0f;
+        const float t = present && rise > effThr ? 1.0f - std::exp (-(rise - effThr) * 0.25f) : 0.0f;
         const float s = decay > 1.0f ? (1.0f - std::exp (-(decay - 1.0f) * (1.0f / 6.0f))) * (1.0f - t) : 0.0f;
         const float tA = t * attackDb, tS = s * sustainDb;
         gA = tA + (gA - tA) * (std::abs (tA) > std::abs (gA) ? attCoef : relCoef);
