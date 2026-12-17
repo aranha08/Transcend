@@ -1,20 +1,22 @@
 // Transcend - "Spectral" engine: STFT transient processing per FFT bin.
 //
-// 8x overlap, Hann analysis + synthesis windows (perfect reconstruction),
-// per-bin differential-envelope detection, cross-bin smoothing of the detected
-// excess (avoids "musical noise"). Latency equals the FFT size.
+// 8x overlap, Hann analysis + synthesis windows (perfect reconstruction).
+// Every bin has its own detector (DspCore.h): rise above its body (transient)
+// and decay (sustain / tail). Two detector types per node:
+//   Level : the bin's rise above its own body.
+//   Flux  : spectral-flux style, the bin's rise above the body of itself AND its
+//           neighbours (max filter across frequency, as in SuperFlux), so partials
+//           that glide or wobble (vibrato, pitch bends) don't count as transients.
+// Rise and decay are smoothed across neighbouring bins to avoid "musical noise".
 //
-// What each bin does is set by two layers:
-//   - the RANGE layer: one Cut/Boost amount between a low and a high limit (soft
-//     1/3-octave edges), using the global speed and sensitivity;
-//   - up to 8 NODES: each one shapes a smooth bell-shaped region (frequency, Q)
-//     with its own Cut/Boost, amount, speed and sensitivity.
-// Every bin inside a node keeps its own detector, so a node is made of many small
-// analysis bands. Where nodes overlap their settings are blended by weight; where
-// a node's weight fades out, the range layer takes over.
+// Processing happens only inside NODES (up to 8). Each node shapes a smooth
+// bell-shaped region (frequency, Q) with its own attack / sustain gains, attack /
+// release times, threshold (plus Adapt) and Focus: from every bin deciding for
+// itself (0) to the whole region reacting as one (1, using the energy-weighted
+// rise of the region). Overlapping nodes blend by weight. Bins outside every node
+// pass through at exactly unity gain: with no nodes the engine is a pure delay.
 //
-// Everything is allocated in prepare(). Changes to nodes are recomputed once per
-// FFT frame, and turning a node or the range on/off fades it over 20 ms.
+// Everything is allocated in prepare(). Turning a node on/off fades it over 20 ms.
 #pragma once
 
 #include "DspCore.h"
@@ -54,17 +56,16 @@ public:
             scWork[c].assign (maxN * 2, 0.0f);
         }
         window.assign (maxN, 0.0f);
-        dets.assign (maxBins, Detector {});
-        binDet.assign (maxBins, DetectorSettings {});
-        binSpeed.assign (maxBins, -1.0f);
-        binSens.assign (maxBins, -1.0f);
-        excess.assign (maxBins, 0.0f);
-        tmp.assign (maxBins, 0.0f);
+        dets.assign (maxBins, PointDetector {});
+        for (auto* v : { &power, &riseL, &riseF, &decay, &tmp, &acc, &wsum })
+            v->assign (maxBins, 0.0f);
         gainLin.assign (maxBins, 1.0f);
-        rangeW.assign (maxBins, 1.0f);
-        amount.assign (maxBins, 0.0f);
         for (auto& n : nodes)
+        {
             n.w.assign (maxBins, 0.0f);
+            n.gA.assign (maxBins, 0.0f);
+            n.gS.assign (maxBins, 0.0f);
+        }
         configure (order);
     }
 
@@ -78,46 +79,13 @@ public:
 
     int getLatency() const noexcept { return N; }
 
-    /** Range layer only (no nodes), active: the 1.0 behaviour. */
-    void setParams (const Shape& s, float speedMs, float sensitivity, float lowHz, float highHz)
-    {
-        setRange (s, true, lowHz, highHz);
-        setGlobalDynamics (speedMs, sensitivity);
-    }
-
-    void setRange (const Shape& s, bool active, float lowHz, float highHz) noexcept
-    {
-        if (! sameShape (s, range.shape)) amountDirty = true;
-        range.shape = s;
-        range.on = active;
-        if (lowHz != lo || highHz != hi)
-        {
-            lo = lowHz; hi = highHz;
-            weightsDirty = true;
-        }
-        if (range.snap) { range.fade = active ? 1.0f : 0.0f; range.snap = false; amountDirty = true; }
-    }
-
-    /** The speed / sensitivity used by the range layer and by bins outside every node. */
-    void setGlobalDynamics (float speedMs, float sensitivity) noexcept
-    {
-        if (speedMs != global.speedMs || sensitivity != global.sensitivity)
-        {
-            global = { speedMs, sensitivity };
-            dynDirty = true;
-        }
-    }
-
     void setNode (int i, const NodeParams& p) noexcept
     {
         auto& n = nodes[(size_t) i];
-        if (p.freq != n.p.freq || p.q != n.p.q) { n.wDirty = true; amountDirty = dynDirty = true; }
-        if (! sameShape (p.shape, n.p.shape)) amountDirty = true;
-        if (p.dyn.speedMs != n.p.dyn.speedMs || p.dyn.sensitivity != n.p.dyn.sensitivity || p.on != n.p.on)
-            dynDirty = true;
+        if (p.freq != n.p.freq || p.q != n.p.q) n.wDirty = true;
         n.p = p;
-        n.on = p.on;
-        if (n.snap) { n.fade = p.on ? 1.0f : 0.0f; n.snap = false; amountDirty = true; }
+        n.sh.setTimes (p.dyn, frameRate);
+        if (n.snap) { n.fade = p.on ? 1.0f : 0.0f; n.snap = false; }
     }
 
     void process (float* const* io, const float* const* side, int numChannels, int numSamples) noexcept
@@ -149,6 +117,8 @@ public:
 
     /** Gain (dB) at log-spaced display frequencies 20 Hz..20 kHz. */
     std::array<std::atomic<float>, displayPoints> display {};
+    /** Detection history of each node for the GUI. */
+    std::array<Scope, maxNodes> scope;
 
     static float displayFreq (int i) noexcept
     {
@@ -156,24 +126,17 @@ public:
     }
 
 private:
-    struct Layer
-    {
-        Shape shape;
-        bool on = false, snap = true;
-        float fade = 0.0f;
-    };
-    struct Node : Layer // uses Layer::on / fade; its shape is p.shape
+    struct Node
     {
         NodeParams p;
+        Shaper sh;
+        ScopeFeed feed;
         std::vector<float> w; // weight per bin, 0..1
-        bool wDirty = true;
+        std::vector<float> gA, gS; // attack / sustain gain states (dB) per bin
+        int k0 = 0, k1 = -1, centre = 0;
+        float fade = 0.0f;
+        bool snap = true, wDirty = true, gClear = true;
     };
-
-    static bool sameShape (const Shape& a, const Shape& b) noexcept
-    {
-        return a.mode == b.mode && a.cutDb == b.cutDb && a.boostDb == b.boostDb;
-    }
-    static float signedAmount (const Shape& s) noexcept { return s.mode == Mode::Boost ? s.boostDb : -s.cutDb; }
 
     void configure (int newOrder)
     {
@@ -182,18 +145,19 @@ private:
         hop = N / overlap;
         bins = N / 2 + 1;
         fft = ffts[(size_t) (order - minOrder)].get();
+        frameRate = rate / (double) hop;
 
         for (int n = 0; n < N; ++n) // periodic Hann
             window[(size_t) n] = 0.5f - 0.5f * std::cos (2.0f * kPi * (float) n / (float) N);
 
         // overlap-add normalisation for analysis*synthesis windows
-        double acc = 0.0;
+        double a = 0.0;
         for (int k = 0; k < overlap; ++k)
         {
             const float w = window[(size_t) (k * hop)];
-            acc += (double) w * w;
+            a += (double) w * w;
         }
-        norm = (float) (1.0 / acc);
+        norm = (float) (1.0 / a);
 
         pos = 0;
         hopCount = 0;
@@ -204,128 +168,51 @@ private:
             std::fill (outAcc[c].begin(), outAcc[c].end(), 0.0f);
         }
         for (auto& d : dets) d.reset();
-        std::fill (binSpeed.begin(), binSpeed.end(), -1.0f);
-        std::fill (binSens.begin(), binSens.end(), -1.0f);
-        fadeStep = (float) ((double) hop / (fadeMs * 0.001 * rate));
-        range.snap = true;
-        for (auto& n : nodes) { n.snap = true; n.wDirty = true; }
-        weightsDirty = amountDirty = dynDirty = true;
+        const float binScale = (float) N * 0.25f; // gate ≈ -80 dBFS per bin for a Hann-windowed sine
+        coefs.set (frameRate, binScale * binScale * 1.0e-8f, true);
+        fadeStep = (float) (1.0 / (fadeMs * 0.001 * frameRate));
+        for (auto& n : nodes)
+        {
+            n.snap = n.wDirty = true;
+            n.sh.reset();
+            n.sh.setTimes (n.p.dyn, frameRate);
+            std::fill (n.gA.begin(), n.gA.end(), 0.0f);
+            std::fill (n.gS.begin(), n.gS.end(), 0.0f);
+        }
     }
 
     float binFreq (int k) const noexcept { return (float) k * (float) rate / (float) N; }
 
-    void updateRangeWeights() noexcept
-    {
-        const float edge = 1.2599f; // 1/3 octave fade
-        for (int k = 0; k < bins; ++k)
-        {
-            const float f = binFreq (k);
-            float w = 1.0f;
-            if (f < lo) w = smoothstep (lo / edge, lo, f);
-            if (f > hi) w = std::min (w, 1.0f - smoothstep (hi, hi * edge, f));
-            rangeW[(size_t) k] = w;
-        }
-        weightsDirty = false;
-    }
-
     void updateNodeWeights (Node& n) noexcept
     {
+        n.k0 = bins; n.k1 = -1;
         for (int k = 0; k < bins; ++k)
         {
             const float w = nodeWeight (binFreq (k), n.p.freq, n.p.q);
-            n.w[(size_t) k] = w < 1.0e-4f ? 0.0f : w; // ignore the far tails: bins there follow the global settings exactly
+            // ignore the far tails: bins there are left exactly untouched
+            n.w[(size_t) k] = w < 1.0e-4f ? 0.0f : w;
+            if (w >= 1.0e-4f) { n.k0 = std::min (n.k0, k); n.k1 = k; }
         }
+        n.centre = std::clamp ((int) std::lround (n.p.freq / (float) rate * (float) N), 0, bins - 1);
         n.wDirty = false;
     }
 
-    /** Signed Cut/Boost amount (dB) per bin, from the range layer and the nodes, with their fades. */
-    void updateAmounts() noexcept
+    static void smoothAcross (std::vector<float>& x, std::vector<float>& t, int bins) noexcept
     {
-        const float rangeAmount = signedAmount (range.shape) * range.fade;
-        for (int k = 0; k < bins; ++k)
+        for (int pass = 0; pass < 2; ++pass)
         {
-            float wsum = 0.0f, acc = 0.0f;
-            for (auto& n : nodes)
-            {
-                if (n.fade <= 0.0f) continue;
-                const float w = n.w[(size_t) k] * n.fade;
-                wsum += w;
-                acc += w * signedAmount (n.p.shape);
-            }
-            const float bg = rangeW[(size_t) k] * std::max (0.0f, 1.0f - wsum);
-            amount[(size_t) k] = (acc + bg * rangeAmount) / std::max (1.0f, wsum);
-        }
-        amountDirty = false;
-    }
-
-    /** Detector settings per bin: the active nodes' speed / sensitivity, blended by weight, else the global ones. */
-    void updateBinDetectors() noexcept
-    {
-        const double detRate = rate / (double) hop;
-        const float minSpeed = 1000.0f * (float) hop / (float) rate; // one frame
-        const float binScale = (float) N * 0.25f;
-        const float gate = binScale * binScale * 1.0e-8f; // ≈ -80 dBFS per bin for a Hann-windowed sine
-
-        auto settingsFor = [&] (float speed, float sens)
-        {
-            DetectorSettings d;
-            d.set (detRate, std::max (speed, minSpeed), sens, gate);
-            d.fastAtt = 0.0f; // react within one frame
-            return d;
-        };
-        const auto globalDet = settingsFor (global.speedMs, global.sensitivity);
-        const float gLog = std::log (std::max (global.speedMs, minSpeed));
-
-        for (int k = 0; k < bins; ++k)
-        {
-            float wsum = 0.0f, sLog = 0.0f, se = 0.0f;
-            for (auto& n : nodes)
-            {
-                if (! n.p.on) continue;
-                const float w = n.w[(size_t) k];
-                if (w <= 0.0f) continue;
-                wsum += w;
-                sLog += w * std::log (std::max (n.p.dyn.speedMs, minSpeed));
-                se += w * n.p.dyn.sensitivity;
-            }
-
-            if (wsum <= 0.0f)
-            {
-                binDet[(size_t) k] = globalDet;
-                binSpeed[(size_t) k] = -1.0f; // marks "global"
-                continue;
-            }
-            const float rest = std::max (0.0f, 1.0f - wsum), div = std::max (1.0f, wsum);
-            const float speed = std::exp ((sLog + rest * gLog) / div);
-            const float sens = (se + rest * global.sensitivity) / div;
-            if (speed != binSpeed[(size_t) k] || sens != binSens[(size_t) k])
-            {
-                binDet[(size_t) k] = settingsFor (speed, sens);
-                binSpeed[(size_t) k] = speed;
-                binSens[(size_t) k] = sens;
-            }
-        }
-        dynDirty = false;
-    }
-
-    void advanceFade (Layer& l) noexcept
-    {
-        if (l.on ? l.fade < 1.0f : l.fade > 0.0f)
-        {
-            l.fade = std::clamp (l.fade + (l.on ? fadeStep : -fadeStep), 0.0f, 1.0f);
-            amountDirty = true;
+            t[0] = x[0];
+            t[(size_t) bins - 1] = x[(size_t) bins - 1];
+            for (int k = 1; k < bins - 1; ++k)
+                t[(size_t) k] = 0.25f * x[(size_t) k - 1] + 0.5f * x[(size_t) k] + 0.25f * x[(size_t) k + 1];
+            std::swap (x, t);
         }
     }
 
     void processFrame() noexcept
     {
-        if (weightsDirty) { updateRangeWeights(); amountDirty = true; }
         for (auto& n : nodes)
             if (n.wDirty) updateNodeWeights (n);
-        advanceFade (range);
-        for (auto& n : nodes) advanceFade (n);
-        if (dynDirty) updateBinDetectors();
-        if (amountDirty) updateAmounts();
 
         // --- analysis: oldest sample sits at `pos`
         auto analyse = [&] (std::vector<float>& ring, std::vector<float>& out)
@@ -335,14 +222,13 @@ private:
             std::fill (out.begin() + N, out.begin() + 2 * N, 0.0f);
             fft->performRealOnlyForwardTransform (out.data(), true);
         };
-
         for (int c = 0; c < nch; ++c)
         {
             analyse (inRing[c], work[c]);
             if (useSide) analyse (scRing[c], scWork[c]);
         }
 
-        // --- detection, stereo-linked; every bin always runs, so detectors stay warm
+        // --- per-bin detection, stereo-linked; every bin always runs, so detectors stay warm
         for (int k = 0; k < bins; ++k)
         {
             float p = 0.0f;
@@ -351,30 +237,68 @@ private:
                 const float* d = useSide ? scWork[c].data() : work[c].data();
                 p = std::max (p, d[2 * k] * d[2 * k] + d[2 * k + 1] * d[2 * k + 1]);
             }
-            auto& det = dets[(size_t) k];
-            const auto& ds = binDet[(size_t) k];
-            det.ef = p > det.ef ? ds.fastAtt * det.ef + (1.0f - ds.fastAtt) * p
-                                : ds.fastRel * det.ef + (1.0f - ds.fastRel) * p;
-            excess[(size_t) k] = det.fromFast (ds);
+            power[(size_t) k] = p;
+            dets[(size_t) k].process (p, coefs);
         }
-
-        // smooth the excess across neighbouring bins (two 1-2-1 passes ≈ 5-bin kernel)
-        for (int pass = 0; pass < 2; ++pass)
-        {
-            tmp[0] = excess[0];
-            tmp[(size_t) bins - 1] = excess[(size_t) bins - 1];
-            for (int k = 1; k < bins - 1; ++k)
-                tmp[(size_t) k] = 0.25f * excess[(size_t) k - 1] + 0.5f * excess[(size_t) k] + 0.25f * excess[(size_t) k + 1];
-            std::swap (tmp, excess);
-        }
-
-        // gain = transient curve x signed amount of this bin (same curve as transientGainDb)
         for (int k = 0; k < bins; ++k)
         {
-            const float e = excess[(size_t) k];
-            const float a = amount[(size_t) k];
-            gainLin[(size_t) k] = (e > 0.0f && a != 0.0f) ? dbToGain (a * (1.0f - std::exp (-e * 0.25f))) : 1.0f;
+            const auto& d = dets[(size_t) k];
+            riseL[(size_t) k] = d.rise;
+            decay[(size_t) k] = d.decay;
+            // flux: rise above the body of this bin and its neighbours (vibrato / glides don't count)
+            const float ref = std::max ({ d.bodyDb, dets[(size_t) std::max (0, k - 1)].bodyDb, dets[(size_t) std::min (bins - 1, k + 1)].bodyDb });
+            riseF[(size_t) k] = d.ef < coefs.gate ? 0.0f : std::max (0.0f, d.fDb - ref);
         }
+        smoothAcross (riseL, tmp, bins);
+        smoothAcross (riseF, tmp, bins);
+        smoothAcross (decay, tmp, bins);
+
+        // --- nodes
+        std::fill (acc.begin(), acc.begin() + bins, 0.0f);
+        std::fill (wsum.begin(), wsum.begin() + bins, 0.0f);
+        const float frameSec = (float) (1.0 / frameRate);
+        for (size_t i = 0; i < nodes.size(); ++i)
+        {
+            auto& n = nodes[i];
+            if (n.p.on ? n.fade < 1.0f : n.fade > 0.0f)
+                n.fade = std::clamp (n.fade + (n.p.on ? fadeStep : -fadeStep), 0.0f, 1.0f);
+
+            const auto& rise = n.p.detector == DetectorType::Flux ? riseF : riseL;
+
+            // whole-region detection: energy-weighted rise / decay (also drives Adapt and the scope)
+            float e = 0.0f, er = 0.0f, ed = 0.0f;
+            for (int k = n.k0; k <= n.k1; ++k)
+            {
+                const float we = n.w[(size_t) k] * power[(size_t) k];
+                e += we; er += we * rise[(size_t) k]; ed += we * decay[(size_t) k];
+            }
+            const float nodeRise = e > 0.0f ? er / e : 0.0f, nodeDecay = e > 0.0f ? ed / e : 0.0f;
+            n.sh.updateThreshold (nodeRise, n.p.dyn, coefs);
+
+            if (n.fade <= 0.0f)
+            {
+                if (! n.gClear) { std::fill (n.gA.begin(), n.gA.end(), 0.0f); std::fill (n.gS.begin(), n.gS.end(), 0.0f); n.gClear = true; }
+                n.feed.add (scope[i], nodeRise, n.sh.effThr, 0.0f, frameSec);
+                continue;
+            }
+            n.gClear = false;
+
+            const float f = std::clamp (n.p.focus, 0.0f, 1.0f);
+            for (int k = n.k0; k <= n.k1; ++k)
+            {
+                const float r = rise[(size_t) k] + (nodeRise - rise[(size_t) k]) * f;
+                const float d = decay[(size_t) k] + (nodeDecay - decay[(size_t) k]) * f;
+                const float g = n.sh.step (n.gA[(size_t) k], n.gS[(size_t) k], r, d, n.p.attackDb, n.p.sustainDb);
+                const float ww = n.w[(size_t) k] * n.fade;
+                acc[(size_t) k] += ww * g;
+                wsum[(size_t) k] += ww;
+            }
+            n.feed.add (scope[i], nodeRise, n.sh.effThr, (n.gA[(size_t) n.centre] + n.gS[(size_t) n.centre]) * n.fade, frameSec);
+        }
+
+        // one node: its bell-shaped gain; overlapping nodes: their weighted average (never stacked)
+        for (int k = 0; k < bins; ++k)
+            gainLin[(size_t) k] = wsum[(size_t) k] > 0.0f ? dbToGain (acc[(size_t) k] / std::max (1.0f, wsum[(size_t) k])) : 1.0f;
 
         // --- apply, synthesise, overlap-add
         for (int c = 0; c < nch; ++c)
@@ -391,9 +315,9 @@ private:
                 d[2 * k + 1] = -d[2 * (N - k) + 1];
             }
             fft->performRealOnlyInverseTransform (d);
-            auto& acc = outAcc[c];
+            auto& o = outAcc[c];
             for (int n = 0; n < N; ++n)
-                acc[(size_t) ((pos + n) & (N - 1))] += d[n] * window[(size_t) n] * norm;
+                o[(size_t) ((pos + n) & (N - 1))] += d[n] * window[(size_t) n] * norm;
         }
 
         // --- GUI curve
@@ -407,19 +331,16 @@ private:
     std::array<std::unique_ptr<juce::dsp::FFT>, (size_t) (maxOrder - minOrder + 1)> ffts;
     juce::dsp::FFT* fft = nullptr;
 
-    double rate = 48000.0;
+    double rate = 48000.0, frameRate = 375.0;
     int order = 10, N = 1024, hop = 128, bins = 513, pos = 0, hopCount = 0, nch = 2;
-    bool useSide = false, weightsDirty = true, amountDirty = true, dynDirty = true;
-    float norm = 1.0f, lo = 20.0f, hi = 20000.0f, fadeStep = 0.1f;
-    Dynamics global { 20.0f, 0.5f };
-    Layer range;
+    bool useSide = false;
+    float norm = 1.0f, fadeStep = 0.1f;
+    DetectionCoefs coefs;
     std::array<Node, maxNodes> nodes;
 
     std::vector<float> inRing[maxChannels], scRing[maxChannels], outAcc[maxChannels];
     std::vector<float> work[maxChannels], scWork[maxChannels];
-    std::vector<Detector> dets;
-    std::vector<DetectorSettings> binDet;
-    std::vector<float> binSpeed, binSens;
-    std::vector<float> window, excess, tmp, gainLin, rangeW, amount;
+    std::vector<PointDetector> dets;
+    std::vector<float> window, power, riseL, riseF, decay, tmp, acc, wsum, gainLin;
 };
 } // namespace tr

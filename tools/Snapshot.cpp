@@ -1,6 +1,6 @@
 // Dev tool: feeds a synthetic drum loop through the processor and renders the
-// editor for each engine, then the Nodes view in every skin, to PNG (offscreen).
-// Build with -DTRANSCEND_SNAPSHOT=ON.
+// editor for each engine, then the Spectral view in every skin, to PNG
+// (offscreen). Build with -DTRANSCEND_SNAPSHOT=ON.
 #include "../Source/PluginEditor.h"
 #include "../Source/PluginProcessor.h"
 #include "../Source/gui/LookAndFeel.h"
@@ -21,14 +21,19 @@ public:
         proc = std::make_unique<TranscendProcessor>();
         proc->setPlayConfigDetails (2, 2, 48000.0, 480);
         proc->prepareToPlay (48000.0, 480);
-        editor.reset (proc->createEditor());
-        editor->setSize (1060, 690);
-        // show node 1 with its own speed / sensitivity
-        auto set = [this] (const String& id, float v) { auto* p = proc->apvts.getParameter (id); p->setValueNotifyingHost (p->convertTo0to1 (v)); };
-        set (pid::node (0, "link"), 0.0f);
-        set (pid::node (0, "speed"), 60.0f);
-        set (pid::node (0, "sens"), 70.0f);
-        setEngine (1);
+
+        // Nodes engine: a kick node boosting the attack, a snare node cutting attack and sustain
+        set (pid::node (0, "on"), 1.0f); set (pid::node (0, "freq"), 60.0f); set (pid::node (0, "aMode"), 1.0f); set (pid::node (0, "aGain"), 6.0f);
+        set (pid::node (4, "on"), 1.0f); set (pid::node (4, "freq"), 2500.0f); set (pid::node (4, "aGain"), 8.0f); set (pid::node (4, "sGain"), 5.0f);
+        // Spectral engine: boost the kick attack, tame the hat (own timing and threshold), one node bypassed
+        set (pid::snode (0, "on"), 1.0f); set (pid::snode (0, "freq"), 70.0f); set (pid::snode (0, "aMode"), 1.0f); set (pid::snode (0, "aGain"), 9.0f);
+        set (pid::snode (0, "sGain"), 4.0f); set (pid::snode (0, "focus"), 60.0f);
+        set (pid::snode (1, "on"), 1.0f); set (pid::snode (1, "freq"), 6000.0f); set (pid::snode (1, "q"), 0.6f); set (pid::snode (1, "aGain"), 10.0f);
+        set (pid::snode (1, "link"), 0.0f); set (pid::snode (1, "rel"), 120.0f); set (pid::snode (1, "thr"), 4.5f); set (pid::snode (1, "adapt"), 30.0f);
+        set (pid::snode (2, "on"), 1.0f); set (pid::snode (2, "freq"), 600.0f); set (pid::snode (2, "active"), 0.0f);
+
+        set (pid::engine, (float) pid::nodes);
+        openEditor();
         startTimer (10);
     }
 
@@ -39,10 +44,17 @@ public:
     }
 
 private:
-    void setEngine (int e)
+    void set (const String& id, float v)
     {
-        auto* p = proc->apvts.getParameter (pid::engine);
-        p->setValueNotifyingHost (p->convertTo0to1 ((float) e));
+        auto* p = proc->apvts.getParameter (id);
+        p->setValueNotifyingHost (p->convertTo0to1 (v));
+    }
+
+    void openEditor()
+    {
+        editor.reset();
+        editor.reset (proc->createEditor());
+        editor->setSize (1180, 820);
     }
 
     void timerCallback() override
@@ -63,13 +75,13 @@ private:
         }
         proc->processBlock (buf, m);
 
-        if (++ticks % 180 == 0) // every 1.8 s
+        if (++ticks % 300 == 0) // every 3 s, so the detection strip is full
         {
-            static const char* names[] = { "spectral", "nodes", "multiband" };
-            const int engine = (int) proc->apvts.getRawParameterValue (pid::engine)->load();
             const auto& skins = ui::skins();
-            const String file = shots < 3 ? String ("gui_") + names[engine]
-                                          : "skin_" + skins[(size_t) (shots - 3)].name.replaceCharacter (' ', '_').toLowerCase();
+            String file;
+            if (shots == 0) file = "gui_nodes";
+            else if (shots == 1) file = "gui_spectral";
+            else file = "skin_" + skins[(size_t) (shots - 2)].name.replaceCharacter (' ', '_').toLowerCase();
             auto img = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);
             FileOutputStream os (outDir.getChildFile (file + ".png"));
             os.setPosition (0);
@@ -77,27 +89,13 @@ private:
             PNGImageFormat().writeImageToStream (img, os);
 
             ++shots;
-            if (shots == 1) setEngine (2);
-            else if (shots == 2)
+            if (shots == 1)
             {
-                // spectral: range off, three nodes (boost, cut, one bypassed)
-                auto set = [this] (const String& id, float v) { auto* p = proc->apvts.getParameter (id); p->setValueNotifyingHost (p->convertTo0to1 (v)); };
-                set (pid::specOn, 0.0f);
-                set (pid::snode (0, "on"), 1.0f); set (pid::snode (0, "freq"), 70.0f);  set (pid::snode (0, "mode"), 1.0f); set (pid::snode (0, "boost"), 9.0f);
-                set (pid::snode (1, "on"), 1.0f); set (pid::snode (1, "freq"), 3200.0f); set (pid::snode (1, "q"), 0.7f); set (pid::snode (1, "cut"), 12.0f);
-                set (pid::snode (0, "link"), 0.0f); set (pid::snode (0, "speed"), 80.0f); set (pid::snode (0, "sens"), 70.0f);
-                set (pid::snode (2, "on"), 1.0f); set (pid::snode (2, "freq"), 11000.0f); set (pid::snode (2, "active"), 0.0f);
-                setEngine (0);
-                // reopen the editor, as a user would, so it opens on the first spectral node
-                editor.reset();
-                editor.reset (proc->createEditor());
-                editor->setSize (1060, 690);
+                set (pid::engine, (float) pid::spectral);
+                openEditor(); // opens on the first placed node
             }
-            else if (shots - 3 < (int) skins.size())
-            {
-                setEngine (1);
-                proc->apvts.state.setProperty ("skin", skins[(size_t) (shots - 3)].name, nullptr);
-            }
+            else if (shots - 2 < (int) skins.size())
+                proc->apvts.state.setProperty ("skin", skins[(size_t) (shots - 2)].name, nullptr);
             else { stopTimer(); quit(); }
         }
     }

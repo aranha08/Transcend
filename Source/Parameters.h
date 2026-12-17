@@ -4,26 +4,28 @@
 
 namespace pid
 {
-inline const juce::String engine = "engine", mode = "mode", cut = "cut", boost = "boost",
-                          speed = "speed", sens = "sensitivity", look = "lookahead", mix = "mix",
-                          delta = "delta", output = "output", sidechain = "sidechain",
-                          oversampling = "oversampling", resolution = "resolution",
-                          specLow = "specLow", specHigh = "specHigh", specOn = "specOn", numBands = "numBands";
+inline const juce::String engine = "engine",
+                          attack = "attack", release = "release", thresh = "threshold", adapt = "adapt",
+                          look = "lookahead", mix = "mix", delta = "delta", output = "output", sidechain = "sidechain",
+                          oversampling = "oversampling", resolution = "resolution";
 
+/** Nodes of the Nodes engine. */
 inline juce::String node (int i, const char* p) { return "n" + juce::String (i + 1) + "_" + p; }
-inline juce::String band (int i, const char* p) { return "b" + juce::String (i + 1) + "_" + p; }
-/** Nodes of the Spectral engine (a separate set from the Nodes engine's). */
+/** Nodes of the Spectral engine (a separate set). */
 inline juce::String snode (int i, const char* p) { return "s" + juce::String (i + 1) + "_" + p; }
-inline juce::String xover (int i) { return "x" + juce::String (i + 1); }
 
-constexpr int numNodes = 8, maxBands = 6;
+constexpr int numNodes = 8;
 
-enum Engine { spectral = 0, nodes = 1, multiband = 2 };
+enum Engine { spectral = 0, nodes = 1 };
 
-inline const juce::StringArray engineNames { "Spectral", "Nodes", "Multiband" };
+inline const juce::StringArray engineNames { "Spectral", "Nodes" };
 inline const juce::StringArray modeNames { "Cut", "Boost" };
+inline const juce::StringArray detectorNames { "Level", "Flux" };
 inline const juce::StringArray osNames { "1x", "2x", "4x", "8x" };
 inline const juce::StringArray resNames { "256", "512", "1024", "2048", "4096" };
+
+/** Version of the parameter set saved with each session (1.0 sessions have none). */
+constexpr int stateVersion = 2;
 } // namespace pid
 
 namespace fmt
@@ -62,6 +64,17 @@ inline juce::NormalisableRange<float> freqRange()
              [] (float, float, float v) { return v; } };
 }
 
+/** Parameter ranges shared by the layout and the GUI. */
+namespace ranges
+{
+inline juce::NormalisableRange<float> gain() { return { 0.0f, 24.0f, 0.0f, 0.6f }; }
+inline juce::NormalisableRange<float> attack() { return { 0.05f, 100.0f, 0.0f, 0.3f }; }
+inline juce::NormalisableRange<float> release() { return { 5.0f, 1000.0f, 0.0f, 0.35f }; }
+inline juce::NormalisableRange<float> thresh() { return { 0.0f, 24.0f, 0.1f }; } // 0.1 dB grid
+inline juce::NormalisableRange<float> pct() { return { 0.0f, 100.0f }; }
+constexpr float attackDefault = 1.0f, releaseDefault = 80.0f, threshDefault = 6.0f;
+} // namespace ranges
+
 inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
 {
     using namespace juce;
@@ -83,77 +96,55 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
     auto bo = [&] (const String& id, const String& name, bool def)
     { p.push_back (std::make_unique<AudioParameterBool> (ParameterID { id, 1 }, name, def)); };
 
-    auto amount = NormalisableRange<float> (0.0f, 24.0f, 0.0f, 0.6f);
-    auto speedRange = NormalisableRange<float> (1.0f, 300.0f, 0.0f, 0.4f);
-    auto sensRange = NormalisableRange<float> (0.0f, 100.0f);
-    constexpr float speedDefault = 25.0f, sensDefault = 55.0f;
-
-    // per node / band dynamics: "Link" on = follow the global Speed and Sensitivity
-    auto dynamics = [&] (const String& linkId, const String& speedId, const String& sensId, const String& n)
-    {
-        bo (linkId, n + "Link Dynamics", true);
-        fl (speedId, n + "Speed", speedRange, speedDefault, fmt::ms);
-        fl (sensId, n + "Sensitivity", sensRange, sensDefault, fmt::pct);
-    };
     auto dbText = [] (float v) { return juce::String (v, 1) + " dB"; };
+    auto thrText = [] (float v) { return juce::String (v, 1) + " dB"; };
 
-    // ---- global
-    ch (pid::engine, "Engine", pid::engineNames, pid::nodes);
-    fl (pid::speed, "Speed", speedRange, speedDefault, fmt::ms);
-    fl (pid::sens, "Sensitivity", sensRange, sensDefault, fmt::pct);
+    // ---- global (the defaults are neutral: no node is placed, so a fresh instance changes nothing)
+    ch (pid::engine, "Engine", pid::engineNames, pid::spectral);
+    fl (pid::attack, "Attack Time", ranges::attack(), ranges::attackDefault, fmt::ms);
+    fl (pid::release, "Release Time", ranges::release(), ranges::releaseDefault, fmt::ms);
+    fl (pid::thresh, "Threshold", ranges::thresh(), ranges::threshDefault, thrText);
+    fl (pid::adapt, "Adapt", ranges::pct(), 0.0f, fmt::pct);
     fl (pid::look, "Lookahead", { 0.0f, 5.0f, 0.0f, 0.6f }, 1.0f, fmt::ms, nullptr, false);
     fl (pid::mix, "Mix", { 0.0f, 100.0f }, 100.0f, fmt::pct);
     fl (pid::output, "Output", { -24.0f, 24.0f }, 0.0f, fmt::db);
     bo (pid::delta, "Delta", false);
     bo (pid::sidechain, "Sidechain", false);
     ch (pid::oversampling, "Oversampling", pid::osNames, 1);
-
-    // ---- spectral engine
-    ch (pid::mode, "Spectral Mode", pid::modeNames, 0);
-    fl (pid::cut, "Spectral Cut", amount, 6.0f, dbText);
-    fl (pid::boost, "Spectral Boost", amount, 6.0f, dbText);
-    fl (pid::specLow, "Spectral Low", freqRange(), 20.0f, fmt::hz, fmt::parseHz);
-    fl (pid::specHigh, "Spectral High", freqRange(), 20000.0f, fmt::hz, fmt::parseHz);
     ch (pid::resolution, "FFT Size", pid::resNames, 2);
-    bo (pid::specOn, "Spectral Range Active", true);
 
-    // ---- nodes (Nodes engine: "n1_..", Spectral engine: "s1_..")
-    // "on" = the node is placed; "active" = it processes (off = bypassed, keeps its settings)
-    auto nodeSet = [&] (std::function<String (int, const char*)> id, const String& prefix, const float* freqs,
-                        std::function<bool (int)> placed, std::function<int (int)> mode, float boostDefault)
+    // ---- nodes: "on" = placed, "active" = processes (off = bypassed, keeps its settings).
+    // A new node is neutral (0 dB): it processes nothing until a gain is turned up.
+    auto nodeSet = [&] (std::function<String (int, const char*)> id, const String& prefix, const float* freqs, bool spectral)
     {
         for (int i = 0; i < pid::numNodes; ++i)
         {
             const String n = prefix + String (i + 1) + " ";
-            bo (id (i, "on"), n + "Placed", placed (i));
+            bo (id (i, "on"), n + "Placed", false);
             bo (id (i, "active"), n + "Active", true);
             fl (id (i, "freq"), n + "Freq", freqRange(), freqs[i], fmt::hz, fmt::parseHz);
             fl (id (i, "q"), n + "Q", { 0.2f, 18.0f, 0.0f, 0.4f }, 1.0f, [] (float v) { return String (v, 2); });
-            ch (id (i, "mode"), n + "Mode", pid::modeNames, mode (i));
-            fl (id (i, "cut"), n + "Cut", amount, 6.0f, dbText);
-            fl (id (i, "boost"), n + "Boost", amount, boostDefault, dbText);
-            dynamics (id (i, "link"), id (i, "speed"), id (i, "sens"), n);
+            ch (id (i, "aMode"), n + "Attack Mode", pid::modeNames, 0);
+            fl (id (i, "aGain"), n + "Attack", ranges::gain(), 0.0f, dbText);
+            ch (id (i, "sMode"), n + "Sustain Mode", pid::modeNames, 0);
+            fl (id (i, "sGain"), n + "Sustain", ranges::gain(), 0.0f, dbText);
+            // "link" on = attack / release time, threshold and adapt follow the global values
+            bo (id (i, "link"), n + "Link Dynamics", true);
+            fl (id (i, "att"), n + "Attack Time", ranges::attack(), ranges::attackDefault, fmt::ms);
+            fl (id (i, "rel"), n + "Release Time", ranges::release(), ranges::releaseDefault, fmt::ms);
+            fl (id (i, "thr"), n + "Threshold", ranges::thresh(), ranges::threshDefault, thrText);
+            fl (id (i, "adapt"), n + "Adapt", ranges::pct(), 0.0f, fmt::pct);
+            if (spectral)
+            {
+                ch (id (i, "det"), n + "Detector", pid::detectorNames, 1);
+                fl (id (i, "focus"), n + "Focus", ranges::pct(), 0.0f, fmt::pct);
+            }
         }
     };
     const float nodeDefaults[pid::numNodes] = { 60, 180, 500, 1200, 2500, 5000, 8000, 12000 };
-    nodeSet (pid::node, "Node ", nodeDefaults, [] (int i) { return i == 0 || i == 4; }, [] (int i) { return i == 0 ? 1 : 0; }, 4.0f);
-    // spectral nodes start unplaced, so the Spectral engine sounds exactly like 1.0 until you add one
+    nodeSet (pid::node, "Node ", nodeDefaults, false);
     const float specDefaults[pid::numNodes] = { 80, 200, 500, 1200, 2500, 5000, 9000, 14000 };
-    nodeSet (pid::snode, "Spectral Node ", specDefaults, [] (int) { return false; }, [] (int) { return 0; }, 6.0f);
-
-    // ---- multiband
-    p.push_back (std::make_unique<AudioParameterInt> (ParameterID { pid::numBands, 1 }, "Bands", 2, pid::maxBands, 4));
-    const float xoDefaults[pid::maxBands - 1] = { 120, 800, 4000, 10000, 15000 };
-    for (int i = 0; i < pid::maxBands - 1; ++i)
-        fl (pid::xover (i), "Crossover " + String (i + 1), freqRange(), xoDefaults[i], fmt::hz, fmt::parseHz);
-    for (int i = 0; i < pid::maxBands; ++i)
-    {
-        const String n = "Band " + String (i + 1) + " ";
-        ch (pid::band (i, "mode"), n + "Mode", pid::modeNames, 0);
-        fl (pid::band (i, "cut"), n + "Cut", amount, i == 0 ? 0.0f : 6.0f, dbText);
-        fl (pid::band (i, "boost"), n + "Boost", amount, 4.0f, dbText);
-        dynamics (pid::band (i, "link"), pid::band (i, "speed"), pid::band (i, "sens"), n);
-    }
+    nodeSet (pid::snode, "Spectral Node ", specDefaults, true);
 
     return { p.begin(), p.end() };
 }

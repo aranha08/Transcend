@@ -1,19 +1,31 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "gui/DetectionView.h"
 #include "gui/Display.h"
 #include "gui/LookAndFeel.h"
+
+/** A slider that clicks into a value (e.g. 0 dB) when turned close to it. */
+struct SnapSlider : juce::Slider
+{
+    double snapTo = 0.0, snapWithin = 0.0; // snapWithin 0 = no snapping
+    double snapValue (double attempted, DragMode) override
+    {
+        return snapWithin > 0.0 && std::abs (attempted - snapTo) < snapWithin ? snapTo : attempted;
+    }
+};
 
 /** Rotary knob with a printed title and an editable value readout. */
 struct Knob : juce::Component
 {
     Knob();
-    void bind (juce::AudioProcessorValueTreeState&, const juce::String& id, const juce::String& title, const char* accent = "cut");
+    void bind (juce::AudioProcessorValueTreeState&, const juce::String& id, const juce::String& title,
+               const char* accent = "cut", double snapZeroWithin = 0.0);
     void unbind();
     void resized() override;
 
     juce::Label title;
-    juce::Slider slider;
+    SnapSlider slider;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> att;
 };
 
@@ -49,20 +61,20 @@ public:
     bool keyPressed (const juce::KeyPress&) override;
 
 private:
-    static constexpr int baseW = 1060, baseH = 690;
+    static constexpr int baseW = 1180, baseH = 820;
 
     void timerCallback() override;
     void rebuildPointPanel();
     void selectNode (int);
-    void selectBand (int);
     void applySkin (int index, bool rememberAsDefault);
     void toggleLink();
     void toggleActive();
     void setWithGesture (const juce::String& id, float value);
+    void updateDetectionView();
 
-    /** Parameter ID of the selected node / band (empty when the Spectral range layer is selected). */
+    /** Parameter ID of the selected node of the engine in use. */
     juce::String pointParam (const char* name) const;
-    bool rangeSelected() const { return shownEngine == pid::spectral && selSpec < 0; }
+    int selected() const { return shownEngine == pid::spectral ? selSpec : selNode; }
 
     TranscendProcessor& proc;
     ui::LookAndFeel lnf;
@@ -75,31 +87,32 @@ private:
     } content;
 
     Display display;
+    DetectionView detection;
 
     // header
-    Segment engineSel { { { "SPECTRAL", 0.0f }, { "NODES", 1.0f }, { "MULTIBAND", 2.0f } } };
+    Segment engineSel { { { "SPECTRAL", 0.0f }, { "NODES", 1.0f } } };
     UndoRedoButton undoBtn { false }, redoBtn { true };
-    juce::ComboBox skinBox, osBox;
+    juce::ComboBox skinBox, osBox, resBox;
     juce::TextButton scBtn { "SIDECHAIN" }, deltaBtn { "DELTA" };
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> osAtt;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> osAtt, resAtt;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> scAtt, deltaAtt;
 
-    // point panel (selected node / band, or the spectral settings)
-    juce::Label pointTitle;
+    // node panel
+    juce::Label pointTitle, attackLabel, sustainLabel, detLabel;
     juce::OwnedArray<juce::TextButton> pointBtns;
-    juce::TextButton rangeBtn { "RANGE" }, activeBtn { "ACTIVE" }, linkBtn { "LINK TO GLOBAL" };
-    Segment modeSel { { { "CUT", 0.0f }, { "BOOST", 1.0f } } };
-    Segment bandCount { { { "2", 2.0f }, { "3", 3.0f }, { "4", 4.0f }, { "5", 5.0f }, { "6", 6.0f } } };
-    juce::Label bandCountLabel, resLabel, spectralHint;
-    juce::ComboBox resBox;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> resAtt;
-    std::array<Knob, 5> pointKnobs; // location, location, amount, speed, sensitivity
+    juce::TextButton activeBtn { "ACTIVE" }, linkBtn { "LINK TO GLOBAL" };
+    Segment attackMode { { { "CUT", 0.0f }, { "BOOST", 1.0f } } };
+    Segment sustainMode { { { "CUT", 0.0f }, { "BOOST", 1.0f } } };
+    Segment detSel { { { "LEVEL", 0.0f }, { "FLUX", 1.0f } } };
+    // row A: frequency, Q, attack, sustain, focus; row B: attack time, release time, threshold, adapt
+    std::array<Knob, 5> rowA;
+    std::array<Knob, 4> rowB;
 
-    // global panel
-    std::array<Knob, 5> dynKnobs;
+    // global panel: row A attack time, release, threshold, adapt; row B lookahead, mix, output
+    std::array<Knob, 4> globalA;
+    std::array<Knob, 3> globalB;
 
-    int shownEngine = -1, selNode = 0, selBand = 0, shownBands = -1, shownMode = -1, shownLink = -1;
-    int selSpec = -1; // Spectral engine: -1 = the range layer, 0..7 = a node
+    int shownEngine = -1, selNode = 0, selSpec = 0, shownA = -1, shownS = -1, shownLink = -1;
     juce::String shownSkin;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TranscendEditor)

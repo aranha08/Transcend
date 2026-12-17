@@ -1,6 +1,8 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
+#include <map>
+
 TranscendProcessor::TranscendProcessor()
     : AudioProcessor (BusesProperties()
                           .withInput ("Input", juce::AudioChannelSet::stereo(), true)
@@ -8,13 +10,12 @@ TranscendProcessor::TranscendProcessor()
                           .withInput ("Sidechain", juce::AudioChannelSet::stereo(), false)),
       apvts (*this, nullptr, "PARAMS", createLayout())
 {
-    auto g = [this] (const juce::String& id) { auto* p = apvts.getRawParameterValue (id); jassert (p != nullptr); return p; };
-    prm.engine = g (pid::engine); prm.mode = g (pid::mode); prm.cut = g (pid::cut); prm.boost = g (pid::boost);
-    prm.speed = g (pid::speed); prm.sens = g (pid::sens); prm.look = g (pid::look); prm.mix = g (pid::mix);
+    auto g = [this] (const juce::String& id) { return apvts.getRawParameterValue (id); };
+    prm.engine = g (pid::engine);
+    prm.attack = g (pid::attack); prm.release = g (pid::release); prm.thresh = g (pid::thresh); prm.adapt = g (pid::adapt);
+    prm.look = g (pid::look); prm.mix = g (pid::mix);
     prm.delta = g (pid::delta); prm.output = g (pid::output); prm.sidechain = g (pid::sidechain);
     prm.oversampling = g (pid::oversampling); prm.resolution = g (pid::resolution);
-    prm.specLow = g (pid::specLow); prm.specHigh = g (pid::specHigh); prm.numBands = g (pid::numBands);
-    prm.specOn = g (pid::specOn);
     auto nodeSet = [&] (Cached::NodeSet& set, std::function<juce::String (int, const char*)> id)
     {
         for (size_t i = 0; i < (size_t) pid::numNodes; ++i)
@@ -22,22 +23,16 @@ TranscendProcessor::TranscendProcessor()
             const int k = (int) i;
             set.on[i] = g (id (k, "on"));       set.active[i] = g (id (k, "active"));
             set.freq[i] = g (id (k, "freq"));   set.q[i] = g (id (k, "q"));
-            set.mode[i] = g (id (k, "mode"));   set.cut[i] = g (id (k, "cut"));
-            set.boost[i] = g (id (k, "boost")); set.link[i] = g (id (k, "link"));
-            set.speed[i] = g (id (k, "speed")); set.sens[i] = g (id (k, "sens"));
+            set.aMode[i] = g (id (k, "aMode")); set.aGain[i] = g (id (k, "aGain"));
+            set.sMode[i] = g (id (k, "sMode")); set.sGain[i] = g (id (k, "sGain"));
+            set.link[i] = g (id (k, "link"));   set.att[i] = g (id (k, "att"));
+            set.rel[i] = g (id (k, "rel"));     set.thr[i] = g (id (k, "thr"));
+            set.adapt[i] = g (id (k, "adapt"));
+            set.det[i] = g (id (k, "det"));     set.focus[i] = g (id (k, "focus")); // null for the Nodes engine
         }
     };
     nodeSet (prm.n, pid::node);
     nodeSet (prm.sn, pid::snode);
-    for (int i = 0; i < pid::maxBands; ++i)
-    {
-        prm.bMode[(size_t) i] = g (pid::band (i, "mode")); prm.bCut[(size_t) i] = g (pid::band (i, "cut"));
-        prm.bBoost[(size_t) i] = g (pid::band (i, "boost"));
-        prm.bLink[(size_t) i] = g (pid::band (i, "link")); prm.bSpeed[(size_t) i] = g (pid::band (i, "speed"));
-        prm.bSens[(size_t) i] = g (pid::band (i, "sens"));
-    }
-    for (int i = 0; i < pid::maxBands - 1; ++i)
-        prm.xo[(size_t) i] = g (pid::xover (i));
 }
 
 bool TranscendProcessor::isBusesLayoutSupported (const BusesLayout& l) const
@@ -66,7 +61,6 @@ void TranscendProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     {
         const int f = 1 << i;
         nodeEng[(size_t) i].prepare (rate * f, maxLookBase * f, f);
-        bandEng[(size_t) i].prepare (rate * f, maxLookBase * f, f);
         if (i > 0)
         {
             os[(size_t) i].prepare (2, i, maxBlock);
@@ -114,21 +108,19 @@ tr::NodeParams TranscendProcessor::nodeParams (const Cached::NodeSet& set, int i
     p.on = v (set.on[k]) > 0.5f && v (set.active[k]) > 0.5f; // placed and not bypassed
     p.freq = v (set.freq[k]);
     p.q = v (set.q[k]);
-    p.shape = { (tr::Mode) (int) v (set.mode[k]), v (set.cut[k]), v (set.boost[k]) };
-    // a linked node follows the global Speed and Sensitivity, otherwise it uses its own
-    p.dyn = v (set.link[k]) > 0.5f ? global : tr::Dynamics { v (set.speed[k]), v (set.sens[k]) * 0.01f };
+    p.attackDb = v (set.aGain[k]) * (v (set.aMode[k]) > 0.5f ? 1.0f : -1.0f);
+    p.sustainDb = v (set.sGain[k]) * (v (set.sMode[k]) > 0.5f ? 1.0f : -1.0f);
+    // a linked node follows the global attack / release, threshold and adapt
+    p.dyn = v (set.link[k]) > 0.5f ? global
+                                   : tr::Dynamics { v (set.att[k]), v (set.rel[k]), v (set.thr[k]), v (set.adapt[k]) * 0.01f };
+    p.detector = v (set.det[k]) > 0.5f ? tr::DetectorType::Flux : tr::DetectorType::Level;
+    p.focus = v (set.focus[k]) * 0.01f;
     return p;
 }
 
 void TranscendProcessor::updateEngines (int engine, int osIndex)
 {
-    const float speed = v (prm.speed);
-    const float sens = v (prm.sens) * 0.01f;
-    // a linked node / band follows the global Speed and Sensitivity, otherwise it uses its own
-    auto dyn = [&] (const std::atomic<float>* link, const std::atomic<float>* sp, const std::atomic<float>* se)
-    {
-        return v (link) > 0.5f ? tr::Dynamics { speed, sens } : tr::Dynamics { v (sp), v (se) * 0.01f };
-    };
+    const tr::Dynamics global { v (prm.attack), v (prm.release), v (prm.thresh), v (prm.adapt) * 0.01f };
     const int lookBase = (int) std::lround (v (prm.look) * 0.001 * rate);
 
     if (engine == pid::spectral)
@@ -139,33 +131,19 @@ void TranscendProcessor::updateEngines (int engine, int osIndex)
             spectral.setOrder (spectralOrder (res, rate));
             lastRes = res;
         }
-        tr::Shape sh { (tr::Mode) (int) v (prm.mode), v (prm.cut), v (prm.boost) };
-        spectral.setRange (sh, v (prm.specOn) > 0.5f, v (prm.specLow), v (prm.specHigh));
-        spectral.setGlobalDynamics (speed, sens);
         for (int i = 0; i < pid::numNodes; ++i)
-            spectral.setNode (i, nodeParams (prm.sn, i, { speed, sens }));
+            spectral.setNode (i, nodeParams (prm.sn, i, global));
     }
-    else if (engine == pid::nodes)
+    else
     {
         auto& e = nodeEng[(size_t) osIndex];
         e.setLookahead (lookBase << osIndex);
         for (int i = 0; i < pid::numNodes; ++i)
-            e.setNode (i, nodeParams (prm.n, i, { speed, sens }));
-    }
-    else
-    {
-        auto& e = bandEng[(size_t) osIndex];
-        e.setLookahead (lookBase << osIndex);
-        float xo[pid::maxBands - 1];
-        tr::Shape sh[pid::maxBands];
-        tr::Dynamics dy[pid::maxBands];
-        for (int i = 0; i < pid::maxBands - 1; ++i) xo[i] = v (prm.xo[(size_t) i]);
-        for (int i = 0; i < pid::maxBands; ++i)
         {
-            sh[i] = { (tr::Mode) (int) v (prm.bMode[(size_t) i]), v (prm.bCut[(size_t) i]), v (prm.bBoost[(size_t) i]) };
-            dy[i] = dyn (prm.bLink[(size_t) i], prm.bSpeed[(size_t) i], prm.bSens[(size_t) i]);
+            auto p = nodeParams (prm.n, i, global);
+            p.detector = tr::DetectorType::Level; // the Nodes engine always detects by level (zero latency)
+            e.setNode (i, p);
         }
-        e.setBands ((int) v (prm.numBands), xo, sh, dy);
     }
 }
 
@@ -201,13 +179,13 @@ void TranscendProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     {
         // a fresh start avoids stale filter/detector state from an engine that sat idle
         nodeEng[(size_t) osIndex].reset();
-        bandEng[(size_t) osIndex].reset();
         if (osIndex > 0) { os[(size_t) osIndex].reset(); osSide[(size_t) osIndex].reset(); }
         if (engine == pid::spectral) lastRes = -1;
         lastEngine = engine;
         lastOs = osIndex;
     }
     activeEngine = engine;
+    activeOs = osIndex;
     updateEngines (engine, osIndex);
 
     const int latency = computeLatency (engine, osIndex);
@@ -263,26 +241,18 @@ void TranscendProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
                 sidePtr[0] = hs[0]; sidePtr[1] = hs[1];
             }
             upN = n << osIndex;
-            if (engine == pid::nodes)
-                nodeEng[(size_t) osIndex].process (hiIo, useSide ? sidePtr : nullptr, numCh, upN);
-            else
-                bandEng[(size_t) osIndex].process (hiIo, useSide ? sidePtr : nullptr, numCh, upN);
+            nodeEng[(size_t) osIndex].process (hiIo, useSide ? sidePtr : nullptr, numCh, upN);
             o.down (io, n, numCh);
         }
         else
         {
-            if (engine == pid::nodes)
-                nodeEng[0].process (io, useSide ? sidePtr : nullptr, numCh, n);
-            else
-                bandEng[0].process (io, useSide ? sidePtr : nullptr, numCh, n);
+            nodeEng[0].process (io, useSide ? sidePtr : nullptr, numCh, n);
         }
     }
 
     // ---- meters
     for (int i = 0; i < pid::numNodes; ++i)
         nodeMeter[(size_t) i].store (nodeEng[(size_t) osIndex].meter[(size_t) i].load (std::memory_order_relaxed), std::memory_order_relaxed);
-    for (int i = 0; i < pid::maxBands; ++i)
-        bandMeter[(size_t) i].store (bandEng[(size_t) osIndex].meter[(size_t) i].load (std::memory_order_relaxed), std::memory_order_relaxed);
 
     // ---- dry alignment, mix, delta, output
     mixSm.setTargetValue (v (prm.mix) * 0.01f);
@@ -309,7 +279,9 @@ void TranscendProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
 
 void TranscendProcessor::getStateInformation (juce::MemoryBlock& dest)
 {
-    if (auto xml = apvts.copyState().createXml())
+    auto state = apvts.copyState();
+    state.setProperty ("version", pid::stateVersion, nullptr);
+    if (auto xml = state.createXml())
         copyXmlToBinary (*xml, dest);
 }
 
@@ -317,7 +289,55 @@ void TranscendProcessor::setStateInformation (const void* data, int size)
 {
     if (auto xml = getXmlFromBinary (data, size))
         if (xml->hasTagName (apvts.state.getType()))
-            apvts.replaceState (juce::ValueTree::fromXml (*xml));
+        {
+            auto state = juce::ValueTree::fromXml (*xml);
+            migrateState (state);
+            apvts.replaceState (state);
+        }
+}
+
+void TranscendProcessor::migrateState (juce::ValueTree& state)
+{
+    if ((int) state.getProperty ("version", 1) >= pid::stateVersion)
+        return;
+
+    // 1.0 (and 1.1 development) sessions: PARAM children with "id" / "value"
+    std::map<juce::String, float> old;
+    for (auto c : state)
+        if (c.hasProperty ("id"))
+            old[c.getProperty ("id").toString()] = (float) c.getProperty ("value");
+    auto has = [&] (const juce::String& id) { return old.count (id) > 0; };
+    auto get = [&] (const juce::String& id, float def) { return has (id) ? old[id] : def; };
+    auto put = [&] (const juce::String& id, float value)
+    {
+        auto c = state.getChildWithProperty ("id", id);
+        if (! c.isValid())
+        {
+            c = juce::ValueTree ("PARAM");
+            c.setProperty ("id", id, nullptr);
+            state.appendChild (c, nullptr);
+        }
+        c.setProperty ("value", value, nullptr);
+    };
+    // Sensitivity (0..100 %) set a threshold from 12 dB down to 1 dB; Speed was how long a transient was treated
+    auto thrFromSens = [] (float sens) { return 1.0f + (1.0f - juce::jlimit (0.0f, 100.0f, sens) * 0.01f) * 11.0f; };
+    auto relFromSpeed = [] (float speed) { return juce::jlimit (5.0f, 1000.0f, speed * 2.0f); };
+
+    put (pid::engine, get (pid::engine, 0.0f) >= 1.0f ? 1.0f : 0.0f); // Multiband (2) becomes Nodes
+    if (has ("speed")) put (pid::release, relFromSpeed (old["speed"]));
+    if (has ("sensitivity")) put (pid::thresh, thrFromSens (old["sensitivity"]));
+
+    for (int i = 0; i < pid::numNodes; ++i)
+    {
+        auto id = [i] (const char* p) { return pid::node (i, p); };
+        if (! has (id ("mode"))) continue;
+        const bool boost = old[id ("mode")] >= 1.0f; // 1.0 "Both" (2) becomes Boost
+        put (id ("aMode"), boost ? 1.0f : 0.0f);
+        put (id ("aGain"), boost ? get (id ("boost"), 0.0f) : get (id ("cut"), 0.0f));
+        if (has (id ("speed"))) put (id ("rel"), relFromSpeed (old[id ("speed")]));
+        if (has (id ("sens"))) put (id ("thr"), thrFromSens (old[id ("sens")]));
+    }
+    state.setProperty ("version", pid::stateVersion, nullptr);
 }
 
 juce::AudioProcessorEditor* TranscendProcessor::createEditor() { return new TranscendEditor (*this); }

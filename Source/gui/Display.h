@@ -12,8 +12,6 @@
                  double-click empty space = add a node, double-click a node = remove it,
                  Alt/Option-click a node or click the power icon on its label = bypass / activate,
                  right-click a node = menu (active, cut / boost, remove).
-      Multiband: drag crossover lines, click a band to select it.
-      Spectral:  also drag the left/right edges of the range layer; clicking one selects the range.
 */
 class Display : public juce::Component, private juce::Timer
 {
@@ -32,8 +30,8 @@ public:
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     void mouseExit (const juce::MouseEvent&) override;
 
-    int selectedNode = 0, selectedBand = 0; // selectedNode -1 = the Spectral range layer
-    std::function<void (int)> onSelectNode, onSelectBand;
+    int selectedNode = 0;
+    std::function<void (int)> onSelectNode;
 
 private:
     void timerCallback() override;
@@ -60,14 +58,10 @@ private:
     float specGainAt (float f) const;
 
     int hitNode (juce::Point<float>) const;
-    int hitCrossover (juce::Point<float>) const;
-    int hitSpecEdge (juce::Point<float>) const; // 0 low, 1 high
-    int bandAt (float x) const;
 
     void paintGrid (juce::Graphics&);
     void paintSpectrum (juce::Graphics&);
     void paintNodes (juce::Graphics&, bool spectral);
-    void paintBands (juce::Graphics&);
     void paintSpectral (juce::Graphics&);
 
     TranscendProcessor& proc;
@@ -78,12 +72,11 @@ private:
     juce::dsp::WindowingFunction<float> window { (size_t) fftSize, juce::dsp::WindowingFunction<float>::blackmanHarris };
     std::vector<float> fftData, specIn, specOut; // smoothed dB per display column
     std::array<float, pid::numNodes> nodeGainDisp {};
-    std::array<float, pid::maxBands> bandGainDisp {};
     std::array<float, tr::SpectralEngine::displayPoints> specGainDisp {};
 
-    enum class Drag { none, node, crossover, specEdge };
+    enum class Drag { none, node };
     Drag drag = Drag::none;
-    int dragIndex = -1, hoverNode = -1, hoverCrossover = -1, hoverEdge = -1;
+    int dragIndex = -1, hoverNode = -1;
     juce::String dragParam;
     juce::Point<float> hoverPos;
     float dragStartNorm = 0.0f, dragStartX = 0.0f;

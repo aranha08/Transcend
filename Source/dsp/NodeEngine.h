@@ -1,7 +1,7 @@
 // Transcend - "Nodes" engine: up to 8 dynamic bells placed at exact frequencies.
 // Each node listens to its own band (bandpass detector at the node's frequency/Q),
-// finds transients there, and drives a constant-Q bell on the (look-ahead delayed)
-// audio. Zero-latency apart from the optional look-ahead.
+// separates transient and sustain (see DspCore.h), and drives a constant-Q bell on
+// the (look-ahead delayed) audio. Zero latency apart from the optional look-ahead.
 //
 // Switching a node on or off never clicks: its detector keeps running while it is
 // off (so it never mistakes the current sound for a fresh onset), and its bell
@@ -28,6 +28,8 @@ public:
     {
         rate = newRate;
         decim = std::max (1, detectionDecimation);
+        detRate = rate / decim;
+        coefs.set (detRate, 1.0e-7f, false);
         delay.prepare (maxChannels, maxLookaheadSamples);
         smoothCoef = onePoleCoef (0.35, rate);
         fadeStep = (float) (1.0 / (fadeMs * 0.001 * rate));
@@ -42,8 +44,9 @@ public:
         for (auto& n : nodes)
         {
             n.det.reset();
-            n.gainDb = 0.0f;
-            n.A = n.targetA = 1.0f;
+            n.sh.reset();
+            n.g = n.gA = n.gS = 0.0f;
+            n.A = n.targetA = n.Aeff = 1.0f;
             n.snapFade = true; // the first settings after a reset apply at once, without a fade
             for (int c = 0; c < maxChannels; ++c) { n.detFilt[c].reset(); n.bellFilt[c].reset(); }
         }
@@ -58,7 +61,7 @@ public:
         if (p.freq != n.p.freq || p.q != n.p.q)
             n.dirty = true;
         n.p = p;
-        n.ds.update (rate / decim, p.dyn);
+        n.sh.setTimes (p.dyn, detRate);
         if (n.snapFade)
         {
             n.fade = p.on ? 1.0f : 0.0f;
@@ -71,6 +74,7 @@ public:
     {
         numChannels = std::min (numChannels, maxChannels);
         const float* const* detIn = side != nullptr ? side : io;
+        const float dt = (float) (1.0 / detRate);
 
         for (auto& n : nodes)
         {
@@ -81,7 +85,7 @@ public:
                     // retain states so moving a node never clicks
                     auto keep = [] (Svf& f, double fr, double q, double fs)
                     { const float a = f.ic1, b = f.ic2; f.setup (fr, q, fs); f.ic1 = a; f.ic2 = b; };
-                    keep (n.detFilt[c], n.p.freq, n.p.q, rate / decim);
+                    keep (n.detFilt[c], n.p.freq, n.p.q, detRate);
                     keep (n.bellFilt[c], n.p.freq, n.p.q, rate);
                 }
                 n.baseK = 1.0f / std::max (0.05f, n.p.q);
@@ -95,20 +99,24 @@ public:
             if (++decimCount >= decim)
             {
                 decimCount = 0;
-                for (auto& n : nodes)
+                for (size_t i = 0; i < nodes.size(); ++i)
                 {
+                    auto& n = nodes[i];
                     float pw = 0.0f;
                     for (int c = 0; c < numChannels; ++c)
                     {
                         const float b = n.detFilt[c].bandpass (detIn[c][s]);
                         pw = std::max (pw, b * b);
                     }
-                    const float gDb = transientGainDb (n.det.process (pw, n.ds), n.p.shape);
-                    n.targetA = std::exp (gDb * 0.05756462732485115f); // 10^(dB/40)
+                    n.det.process (pw, coefs);
+                    n.sh.updateThreshold (n.det.rise, n.p.dyn, coefs);
+                    n.g = n.sh.step (n.gA, n.gS, n.det.rise, n.det.decay, n.p.attackDb, n.p.sustainDb);
+                    n.targetA = std::exp (n.g * 0.05756462732485115f); // 10^(dB/40)
+                    n.feed.add (scope[i], n.det.rise, n.sh.effThr, n.g * n.fade, dt);
                 }
             }
 
-            // 2) gain smoothing and on/off fades (per sample)
+            // 2) gain interpolation and on/off fades (per sample)
             for (auto& n : nodes)
             {
                 n.A = n.targetA + (n.A - n.targetA) * smoothCoef;
@@ -140,27 +148,28 @@ public:
         }
 
         for (size_t i = 0; i < nodes.size(); ++i)
-        {
-            nodes[i].gainDb = 40.0f * std::log10 (std::max (1.0e-6f, nodes[i].Aeff));
-            meter[i].store (nodes[i].gainDb, std::memory_order_relaxed);
-        }
+            meter[i].store (40.0f * std::log10 (std::max (1.0e-6f, nodes[i].Aeff)), std::memory_order_relaxed);
     }
 
     /** Current gain (dB) of each node for the GUI. */
     std::array<std::atomic<float>, maxNodes> meter {};
+    /** Detection history of each node for the GUI. */
+    std::array<Scope, maxNodes> scope;
 
 private:
     struct Node
     {
         NodeParams p;
-        Detector det;
-        DetectorSettings ds;
+        PointDetector det;
+        Shaper sh;
+        ScopeFeed feed;
         Svf detFilt[maxChannels], bellFilt[maxChannels];
-        float gainDb = 0.0f, baseK = 1.0f, A = 1.0f, targetA = 1.0f, Aeff = 1.0f, fade = 0.0f;
+        float g = 0.0f, gA = 0.0f, gS = 0.0f, baseK = 1.0f, A = 1.0f, targetA = 1.0f, Aeff = 1.0f, fade = 0.0f;
         bool dirty = true, snapFade = true, idle = true;
     };
 
-    double rate = 48000.0;
+    double rate = 48000.0, detRate = 48000.0;
+    DetectionCoefs coefs;
     std::array<Node, maxNodes> nodes;
     DelayLine delay;
     float smoothCoef = 0.0f, fadeStep = 0.001f;

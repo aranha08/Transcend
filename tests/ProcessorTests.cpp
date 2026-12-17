@@ -12,8 +12,11 @@ void runBenchOnly (int engine, int os)
     auto set = [&] (const String& id, float v) { auto* prm = p.apvts.getParameter (id); prm->setValueNotifyingHost (prm->convertTo0to1 (v)); };
     set (pid::engine, (float) engine);
     set (pid::oversampling, (float) os);
-    set (pid::numBands, 6.0f);
-    for (int i = 0; i < pid::numNodes; ++i) set (pid::node (i, "on"), 1.0f);
+    for (int i = 0; i < pid::numNodes; ++i)
+    {
+        set (pid::node (i, "on"), 1.0f); set (pid::node (i, "aGain"), 6.0f); set (pid::node (i, "sGain"), 3.0f);
+        set (pid::snode (i, "on"), 1.0f); set (pid::snode (i, "aGain"), 6.0f); set (pid::snode (i, "sGain"), 3.0f);
+    }
     p.setPlayConfigDetails (2, 2, 48000.0, 512);
     p.prepareToPlay (48000.0, 512);
     AudioBuffer<float> b (2, 512);
@@ -59,9 +62,7 @@ int runProcessorTests()
         set (p, pid::delta, delta ? 1.0f : 0.0f);
         if (zeroAmounts)
         {
-            set (p, pid::cut, 0); set (p, pid::boost, 0);
-            for (int i = 0; i < pid::numNodes; ++i) { set (p, pid::node (i, "cut"), 0); set (p, pid::node (i, "boost"), 0); }
-            for (int i = 0; i < pid::maxBands; ++i) { set (p, pid::band (i, "cut"), 0); set (p, pid::band (i, "boost"), 0); }
+            for (int i = 0; i < pid::numNodes; ++i) set (p, pid::node (i, "on"), 1.0f); // placed, at 0 dB
         }
         p.setPlayConfigDetails (2, 2, fs, block);
         p.prepareToPlay (fs, block);
@@ -92,15 +93,13 @@ int runProcessorTests()
         errDb = 20.0 * std::log10 (err + 1e-30);
     };
 
-    const char* names[] = { "Spectral", "Nodes", "Multiband" };
-    for (int engine = 0; engine < 3; ++engine)
+    const char* names[] = { "Spectral", "Nodes" };
+    for (int engine = 0; engine < 2; ++engine)
         for (int os = 0; os < (engine == 0 ? 1 : 4); ++os)
         {
             double e; int lat;
             runCase (engine, os, 100.0f, false, true, e, lat);
-            // Multiband is all-pass (phase shift) by design, so compare magnitude only via mix test below.
-            if (engine != 2)
-                check (e < -70.0, String (names[engine]) + " " + pid::osNames[os] + ": zero-amount null vs latency " + String (lat) + " smp: " + String (e, 1) + " dB");
+            check (e < -70.0, String (names[engine]) + " " + pid::osNames[os] + ": zero-amount null vs latency " + String (lat) + " smp: " + String (e, 1) + " dB");
 
             runCase (engine, os, 0.0f, false, false, e, lat);
             check (e < -120.0, String (names[engine]) + " " + pid::osNames[os] + ": mix 0% = dry, sample-aligned: " + String (e, 1) + " dB");
@@ -141,14 +140,19 @@ int runProcessorTests()
         {
             set (p, pid::snode (i, "on"), 1.0f);
             set (p, pid::snode (i, "freq"), 100.0f * std::pow (1.9f, (float) i));
+            set (p, pid::snode (i, "aGain"), 6.0f);
+            set (p, pid::snode (i, "sGain"), 3.0f);
+            set (p, pid::snode (i, "focus"), 30.0f);
             set (p, pid::snode (i, "link"), 0.0f);
-            set (p, pid::snode (i, "speed"), 10.0f + 20.0f * (float) i);
+            set (p, pid::snode (i, "rel"), 20.0f + 40.0f * (float) i);
         }
         set (p, pid::engine, (float) engine);
         set (p, pid::oversampling, (float) os);
         set (p, pid::resolution, (float) res);
-        set (p, pid::numBands, 6.0f);
-        for (int i = 0; i < pid::numNodes; ++i) set (p, pid::node (i, "on"), 1.0f);
+        for (int i = 0; i < pid::numNodes; ++i)
+        {
+            set (p, pid::node (i, "on"), 1.0f); set (p, pid::node (i, "aGain"), 6.0f); set (p, pid::node (i, "sGain"), 3.0f);
+        }
         p.setPlayConfigDetails (2, 2, 48000.0, 512);
         p.prepareToPlay (48000.0, 512);
         AudioBuffer<float> b (2, 512);
@@ -165,14 +169,11 @@ int runProcessorTests()
         const double ms = Time::getMillisecondCounterHiRes() - t0;
         std::printf ("  %-42s %5.1f %%\n", label.toRawUTF8(), 100.0 * ms / (blocks * 512.0 / 48.0));
     };
-    bench ("Spectral, FFT 1024", 0, 0, 2);
-    bench ("Spectral, FFT 4096", 0, 0, 4);
-    bench ("Spectral, 8 nodes (own speeds), FFT 1024", 0, 0, 2, true);
-    bench ("Spectral, 8 nodes (own speeds), FFT 4096", 0, 0, 4, true);
+    bench ("Spectral, no nodes, FFT 1024", 0, 0, 2);
+    bench ("Spectral, 8 nodes, FFT 1024", 0, 0, 2, true);
+    bench ("Spectral, 8 nodes, FFT 4096", 0, 0, 4, true);
     bench ("Nodes, 8 nodes, 1x", 1, 0, 2);
     bench ("Nodes, 8 nodes, 8x", 1, 3, 2);
-    bench ("Multiband, 6 bands, 1x", 2, 0, 2);
-    bench ("Multiband, 6 bands, 8x", 2, 3, 2);
 
     double e; int lat;
     runCase (1, 2, 100.0f, true, true, e, lat);
@@ -185,6 +186,10 @@ int runProcessorTests()
         TranscendProcessor p;
         set (p, pid::engine, (float) engine);
         set (p, pid::oversampling, 0.0f);
+        // a typical setup (the defaults are neutral): two nodes, one boosting the attack, one cutting attack and sustain
+        auto id = [engine] (int i, const char* n) { return engine == pid::spectral ? pid::snode (i, n) : pid::node (i, n); };
+        set (p, id (0, "on"), 1.0f); set (p, id (0, "freq"), 120.0f); set (p, id (0, "aMode"), 1.0f); set (p, id (0, "aGain"), 6.0f);
+        set (p, id (4, "on"), 1.0f); set (p, id (4, "freq"), 2500.0f); set (p, id (4, "aGain"), 8.0f); set (p, id (4, "sGain"), 4.0f);
         setup (p);
         p.setPlayConfigDetails (2, 2, fs, block);
         p.prepareToPlay (fs, block);
@@ -211,33 +216,29 @@ int runProcessorTests()
         for (int i = 0; i < a.getNumSamples(); ++i) e = std::max (e, (double) std::abs (a.getSample (0, i) - b.getSample (0, i)));
         return 20.0 * std::log10 (e + 1e-30);
     };
-    for (int engine : { (int) pid::nodes, (int) pid::multiband })
+    for (int engine : { (int) pid::spectral, (int) pid::nodes })
     {
-        auto pt = [engine] (int i, const char* n) { return engine == pid::nodes ? pid::node (i, n) : pid::band (i, n); };
-        const String what = engine == pid::nodes ? "Node" : "Band";
-        const int k = engine == pid::nodes ? 0 : 1; // on by default, with a non-zero amount
+        auto pt = [engine] (int i, const char* n) { return engine == pid::spectral ? pid::snode (i, n) : pid::node (i, n); };
+        const String what = engine == pid::spectral ? "Spectral node" : "Node";
+        const int k = 4; // placed by the typical setup, attack and sustain cut
+        auto own = [&] (TranscendProcessor& p, int i, float att, float rel, float thr, float adapt)
+        {
+            set (p, pt (i, "link"), 0.0f); set (p, pt (i, "att"), att); set (p, pt (i, "rel"), rel);
+            set (p, pt (i, "thr"), thr); set (p, pt (i, "adapt"), adapt);
+        };
         auto linked = render (engine, [] (TranscendProcessor&) {});
-        auto ownSame = render (engine, [&, k] (TranscendProcessor& p)
-                               { set (p, pt (k, "link"), 0.0f); set (p, pt (k, "speed"), 25.0f); set (p, pt (k, "sens"), 55.0f); });
-        auto ownSlow = render (engine, [&, k] (TranscendProcessor& p)
-                               { set (p, pt (k, "link"), 0.0f); set (p, pt (k, "speed"), 200.0f); });
-        auto linkedIgnoresOwn = render (engine, [&, k] (TranscendProcessor& p) { set (p, pt (k, "speed"), 200.0f); });
+        auto ownSame = render (engine, [&] (TranscendProcessor& p) { own (p, k, ranges::attackDefault, ranges::releaseDefault, ranges::threshDefault, 0.0f); });
+        auto ownSlow = render (engine, [&] (TranscendProcessor& p) { own (p, k, 5.0f, 400.0f, 3.0f, 0.0f); });
+        auto linkedIgnoresOwn = render (engine, [&] (TranscendProcessor& p) { set (p, pt (k, "rel"), 400.0f); set (p, pt (k, "thr"), 3.0f); });
         auto unlinkedIgnoresGlobal = render (engine, [&] (TranscendProcessor& p)
         {
-            for (int i = 0; i < 8; ++i)
-            {
-                if (engine == pid::multiband && i >= pid::maxBands) break;
-                set (p, pt (i, "link"), 0.0f);
-                set (p, pt (i, "speed"), 25.0f);
-                set (p, pt (i, "sens"), 55.0f);
-            }
-            set (p, pid::speed, 200.0f);
-            set (p, pid::sens, 10.0f);
+            for (int i = 0; i < pid::numNodes; ++i) own (p, i, ranges::attackDefault, ranges::releaseDefault, ranges::threshDefault, 0.0f);
+            set (p, pid::release, 400.0f); set (p, pid::thresh, 2.0f); set (p, pid::adapt, 50.0f); set (p, pid::attack, 20.0f);
         });
         check (diffDb (linked, ownSame) < -200.0, what + " unlinked with the global values = linked (bit-exact)");
-        check (diffDb (linked, ownSlow) > -80.0, what + " unlinked with its own speed changes the sound: " + String (diffDb (linked, ownSlow), 1) + " dB");
-        check (diffDb (linked, linkedIgnoresOwn) < -200.0, what + " linked ignores its own speed");
-        check (diffDb (linked, unlinkedIgnoresGlobal) < -200.0, what + "s unlinked ignore the global speed / sensitivity");
+        check (diffDb (linked, ownSlow) > -80.0, what + " unlinked with its own timing / threshold changes the sound: " + String (diffDb (linked, ownSlow), 1) + " dB");
+        check (diffDb (linked, linkedIgnoresOwn) < -200.0, what + " linked ignores its own values");
+        check (diffDb (linked, unlinkedIgnoresGlobal) < -200.0, what + "s unlinked ignore the global values");
     }
 
     // ---- bypassed (placed but not active) nodes are exactly like absent ones
@@ -247,34 +248,76 @@ int runProcessorTests()
         const String what = engine == pid::spectral ? "Spectral" : "Nodes";
         auto absent = render (engine, [&] (TranscendProcessor& p) { set (p, id (2, "on"), 0.0f); set (p, id (3, "on"), 1.0f); });
         auto bypassed = render (engine, [&] (TranscendProcessor& p)
-                                { set (p, id (2, "on"), 1.0f); set (p, id (2, "active"), 0.0f); set (p, id (2, "cut"), 24.0f); set (p, id (3, "on"), 1.0f); });
+                                { set (p, id (2, "on"), 1.0f); set (p, id (2, "active"), 0.0f); set (p, id (2, "aGain"), 24.0f); set (p, id (3, "on"), 1.0f); });
         auto activeNode = render (engine, [&] (TranscendProcessor& p)
-                                  { set (p, id (2, "on"), 1.0f); set (p, id (2, "cut"), 24.0f); set (p, id (3, "on"), 1.0f); });
+                                  { set (p, id (2, "on"), 1.0f); set (p, id (2, "aGain"), 24.0f); set (p, id (3, "on"), 1.0f); });
         check (diffDb (absent, bypassed) < -200.0, what + ": a bypassed node = no node (bit-exact)");
         check (diffDb (absent, activeNode) > -80.0, what + ": the same node active changes the sound: " + String (diffDb (absent, activeNode), 1) + " dB");
     }
-    {
-        // Spectral without nodes behaves exactly as before; the range can be bypassed
-        auto def = render (pid::spectral, [] (TranscendProcessor&) {});
-        auto rangeOff = render (pid::spectral, [&] (TranscendProcessor& p) { set (p, pid::specOn, 0.0f); });
-        auto rangeZero = render (pid::spectral, [&] (TranscendProcessor& p) { set (p, pid::cut, 0.0f); });
-        check (diffDb (def, rangeOff) > -80.0, "Spectral: bypassing the range changes the sound");
-        check (diffDb (rangeOff, rangeZero) < -200.0, "Spectral: range bypassed = range at 0 dB (bit-exact)");
-    }
-
-    // ---- sessions saved with the removed "Both" mode still load
+    // ---- a fresh instance changes nothing (no node placed, no band amount)
+    for (int engine : { (int) pid::spectral, (int) pid::nodes })
     {
         TranscendProcessor p;
-        auto state = p.apvts.copyState();
-        for (auto child : state)
-            if (child.getProperty ("id").toString() == pid::node (0, "mode"))
-                child.setProperty ("value", 2.0f, nullptr);
+        // Nodes at 1x: the oversampler's filters (by design) remove white-noise content above 20 kHz
+        if (engine != pid::spectral) { set (p, pid::engine, (float) engine); set (p, pid::oversampling, 0.0f); }
+        else check ((int) p.apvts.getRawParameterValue (pid::engine)->load() == pid::spectral, "the default engine is Spectral");
+        p.setPlayConfigDetails (2, 2, fs, block);
+        p.prepareToPlay (fs, block);
+        AudioBuffer<float> b (2, total), in (2, total);
+        Random r (9);
+        for (int i = 0; i < total; ++i) // drum-like bursts over a quiet bed
+        {
+            const int k = i % 12000;
+            const float v = (r.nextFloat() - 0.5f) * (k < 3000 ? 0.8f * std::exp (-(float) k / 600.0f) : 0.0f) + 0.02f * std::sin ((float) i * 0.05f);
+            in.setSample (0, i, v); in.setSample (1, i, v);
+        }
+        b.makeCopyOf (in);
+        MidiBuffer m;
+        for (int s = 0; s < total; s += block)
+        {
+            AudioBuffer<float> sub (b.getArrayOfWritePointers(), 2, s, block);
+            p.processBlock (sub, m);
+        }
+        const int lat = p.getLatencySamples();
+        {
+            double err = 0;
+            for (int i = total / 2; i < total; ++i) err = std::max (err, (double) std::abs (b.getSample (0, i) - in.getSample (0, i - lat)));
+            check (20.0 * std::log10 (err + 1e-30) < -120.0, String (engine == pid::spectral ? "fresh Spectral" : "fresh Nodes")
+                   + ": output = input delayed by the latency (" + String (20.0 * std::log10 (err + 1e-30), 1) + " dB)");
+        }
+    }
+
+    // ---- 1.0 sessions are converted
+    {
+        auto st = std::make_unique<XmlElement> ("PARAMS");
+        auto param = [&] (const String& id, float v) { auto* e = st->createNewChildElement ("PARAM"); e->setAttribute ("id", id); e->setAttribute ("value", v); };
+        param ("engine", 2.0f);       // Multiband
+        param ("speed", 50.0f);       // treated for 50 ms
+        param ("sensitivity", 55.0f); // threshold 5.95 dB (5.9 or 6.0 on the 0.1 dB grid)
+        param ("n1_on", 1.0f); param ("n1_freq", 3000.0f); param ("n1_mode", 2.0f); param ("n1_cut", 9.0f); param ("n1_boost", 4.0f);
+        param ("n2_on", 1.0f); param ("n2_mode", 0.0f); param ("n2_cut", 7.0f);
+        TranscendProcessor tmp;
         MemoryBlock mb;
-        if (auto xml = state.createXml()) p.copyXmlToBinary (*xml, mb);
+        tmp.copyXmlToBinary (*st, mb);
         TranscendProcessor q;
         q.setStateInformation (mb.getData(), (int) mb.getSize());
-        const float v = q.apvts.getRawParameterValue (pid::node (0, "mode"))->load();
-        check (v == 0.0f || v == 1.0f, "old session with mode \"Both\" loads as a valid mode (" + String (v) + ")");
+        auto val = [&] (const String& id) { return q.apvts.getRawParameterValue (id)->load(); };
+        check (val (pid::engine) == (float) pid::nodes, "1.0 Multiband session opens in the Nodes engine");
+        check (std::abs (val (pid::release) - 100.0f) < 0.01f && std::abs (val (pid::thresh) - 5.95f) < 0.051f,
+               "1.0 speed / sensitivity become release " + String (val (pid::release)) + " ms, threshold " + String (val (pid::thresh)) + " dB");
+        check (val (pid::node (0, "on")) > 0.5f && std::abs (val (pid::node (0, "freq")) - 3000.0f) < 0.5f
+               && val (pid::node (0, "aMode")) == 1.0f && std::abs (val (pid::node (0, "aGain")) - 4.0f) < 0.01f,
+               "1.0 node \"Both\" with 4 dB boost becomes attack boost 4 dB");
+        check (val (pid::node (1, "aMode")) == 0.0f && std::abs (val (pid::node (1, "aGain")) - 7.0f) < 0.01f, "1.0 node cut 7 dB becomes attack cut 7 dB");
+        check (val (pid::node (2, "on")) < 0.5f && val (pid::node (0, "sGain")) == 0.0f, "nodes and sustain not in the 1.0 session stay neutral");
+
+        // the current version round-trips unchanged
+        MemoryBlock mb2;
+        q.getStateInformation (mb2);
+        TranscendProcessor r;
+        r.setStateInformation (mb2.getData(), (int) mb2.getSize());
+        check (r.apvts.getRawParameterValue (pid::node (0, "aGain"))->load() == val (pid::node (0, "aGain"))
+               && r.apvts.getRawParameterValue (pid::release)->load() == val (pid::release), "a 1.1 session reloads unchanged");
     }
 
     // ---- undo / redo

@@ -106,7 +106,6 @@ void Display::timerCallback()
         d = std::abs (v) > std::abs (d) ? v : d + (v - d) * 0.18f;
     };
     for (int i = 0; i < pid::numNodes; ++i) follow (nodeGainDisp[(size_t) i], proc.nodeMeter[(size_t) i].load());
-    for (int i = 0; i < pid::maxBands; ++i) follow (bandGainDisp[(size_t) i], proc.bandMeter[(size_t) i].load());
     for (int i = 0; i < tr::SpectralEngine::displayPoints; ++i)
         follow (specGainDisp[(size_t) i], proc.spectral.display[(size_t) i].load());
 
@@ -124,7 +123,6 @@ void Display::paint (Graphics& g)
     switch ((int) pv (pid::engine))
     {
         case pid::spectral: paintSpectral (g); paintNodes (g, true); break;
-        case pid::multiband: paintBands (g); break;
         default: paintNodes (g, false); break;
     }
 
@@ -236,22 +234,36 @@ void Display::paintNodes (Graphics& g, bool spectral)
     {
         if (! placed (i) || ! active (i)) continue;
         const float f0 = pv (nid (i, "freq")), q = pv (nid (i, "q"));
-        const bool boost = (int) pv (nid (i, "mode")) == (int) tr::Mode::Boost;
-        const float amount = boost ? pv (nid (i, "boost")) : -pv (nid (i, "cut"));
-        if (std::abs (amount) <= 0.0f) continue;
-        Path p;
-        p.startNewSubPath (plot.getX(), cy);
-        for (int x = 0; x <= (int) plot.getWidth(); x += 2)
-            p.lineTo (plot.getX() + (float) x, yForGain (tr::bellDisplayDb (freqForX (plot.getX() + (float) x), f0, q, amount)));
-        p.lineTo (plot.getRight(), cy);
-        p.closeSubPath();
-        const auto c = boost ? sk.boost : sk.cut;
-        g.setColour (c.withAlpha (i == selectedNode ? 0.22f : 0.10f));
-        g.fillPath (p);
-        if (spectral) // outline, so overlapping regions stay readable above the live fill
+        auto shape = [&] (float amount)
         {
-            g.setColour (c.withAlpha (i == selectedNode ? 0.8f : 0.4f));
+            Path p;
+            p.startNewSubPath (plot.getX(), cy);
+            for (int x = 0; x <= (int) plot.getWidth(); x += 2)
+                p.lineTo (plot.getX() + (float) x, yForGain (tr::bellDisplayDb (freqForX (plot.getX() + (float) x), f0, q, amount)));
+            p.lineTo (plot.getRight(), cy);
+            p.closeSubPath();
+            return p;
+        };
+        const bool sel = i == selectedNode;
+        // attack: filled; sustain: dashed outline
+        const bool aBoost = pv (nid (i, "aMode")) > 0.5f, sBoost = pv (nid (i, "sMode")) > 0.5f;
+        const float att = pv (nid (i, "aGain")) * (aBoost ? 1.0f : -1.0f), sus = pv (nid (i, "sGain")) * (sBoost ? 1.0f : -1.0f);
+        if (std::abs (att) > 0.0f)
+        {
+            const auto p = shape (att);
+            const auto c = aBoost ? sk.boost : sk.cut;
+            g.setColour (c.withAlpha (sel ? 0.22f : 0.10f));
+            g.fillPath (p);
+            g.setColour (c.withAlpha (sel ? 0.8f : 0.4f));
             g.strokePath (p, PathStrokeType (1.0f));
+        }
+        if (std::abs (sus) > 0.0f)
+        {
+            Path dashed;
+            const float dashes[] = { 4.0f, 3.0f };
+            PathStrokeType (1.2f).createDashedStroke (dashed, shape (sus), dashes, 2);
+            g.setColour ((sBoost ? sk.boost : sk.cut).withAlpha (sel ? 0.9f : 0.45f));
+            g.fillPath (dashed);
         }
     }
 
@@ -333,85 +345,25 @@ void Display::paintNodes (Graphics& g, bool spectral)
 
     g.setColour (sk.screenDim);
     g.setFont (panelFont (11.0f, false));
-    g.drawText (spectral ? "drag: frequency   wheel: Q   double-click: add / remove node   Alt-click or power icon: bypass   right-click: menu"
-                         : "drag: frequency (Shift = fine)   wheel: Q   double-click: add / remove node   Alt-click or power icon: bypass   right-click: menu",
-                plot.reduced (8.0f, 6.0f).withTrimmedTop (spectral ? 30.0f : 0.0f), Justification::topLeft);
-}
+    g.drawText ("drag: frequency (Shift = fine)   wheel: Q   double-click: add / remove node   Alt-click or power icon: bypass   right-click: menu",
+                plot.reduced (8.0f, 6.0f), Justification::topLeft);
 
-void Display::paintBands (Graphics& g)
-{
-    const auto& sk = skinOf (*this);
-    const int nb = (int) pv (pid::numBands);
-    const float cy = yForGain (0.0f);
-    float edges[pid::maxBands + 1];
-    edges[0] = plot.getX();
-    for (int i = 0; i < nb - 1; ++i) edges[i + 1] = xForFreq (pv (pid::xover (i)));
-    edges[nb] = plot.getRight();
-
-    for (int b = 0; b < nb; ++b)
+    // nothing placed yet: the plugin passes audio through untouched
+    bool any = false;
+    for (int i = 0; i < pid::numNodes; ++i) any = any || placed (i);
+    if (! any)
     {
-        auto r = Rectangle<float> (edges[b], plot.getY(), edges[b + 1] - edges[b], plot.getHeight());
-        if (b == selectedBand)
-        {
-            g.setColour (sk.screenText.withAlpha (0.05f));
-            g.fillRect (r);
-        }
-        const int mode = (int) pv (pid::band (b, "mode"));
-        const float cut = pv (pid::band (b, "cut")), boost = pv (pid::band (b, "boost"));
-        // available range, ghosted
-        if (mode != (int) tr::Mode::Boost && cut > 0)
-        {
-            g.setColour (sk.cut.withAlpha (b == selectedBand ? 0.16f : 0.08f));
-            g.fillRect (Rectangle<float>::leftTopRightBottom (r.getX() + 3, cy, r.getRight() - 3, yForGain (-cut)));
-        }
-        if (mode != (int) tr::Mode::Cut && boost > 0)
-        {
-            g.setColour (sk.boost.withAlpha (b == selectedBand ? 0.16f : 0.08f));
-            g.fillRect (Rectangle<float>::leftTopRightBottom (r.getX() + 3, yForGain (boost), r.getRight() - 3, cy));
-        }
-        // live gain
-        const float gdb = bandGainDisp[(size_t) b];
-        if (std::abs (gdb) > 0.02f)
-        {
-            const float y = yForGain (jlimit (-gainRange, gainRange, gdb));
-            g.setColour (gainColour (sk, gdb).withAlpha (0.85f));
-            g.fillRect (Rectangle<float>::leftTopRightBottom (r.getX() + 6, jmin (y, cy), r.getRight() - 6, jmax (y, cy)));
-        }
-        g.setColour (b == selectedBand ? sk.cut : sk.screenDim);
-        g.setFont (panelFont (12.0f));
-        g.drawText ("BAND " + String (b + 1), r.withHeight (20.0f).translated (0, 4.0f), Justification::centred);
-        g.setFont (monoFont (12.0f));
-        g.setColour (sk.lcdText.withAlpha (0.9f));
-        g.drawText (fmt::db (gdb), r.withTrimmedTop (r.getHeight() - 22.0f), Justification::centred);
-    }
-
-    for (int i = 0; i < nb - 1; ++i)
-    {
-        const bool hot = i == hoverCrossover || (drag == Drag::crossover && dragIndex == i);
-        g.setColour (hot ? sk.cut : sk.screenText.withAlpha (0.7f));
-        g.drawLine (edges[i + 1], plot.getY(), edges[i + 1], plot.getBottom(), hot ? 2.5f : 1.5f);
-        auto box = Rectangle<float> (86.0f, 18.0f).withCentre ({ edges[i + 1], plot.getY() + 34.0f }).constrainedWithin (plot);
-        g.setColour (sk.lcd.withAlpha (0.9f));
-        g.fillRoundedRectangle (box, 3.0f);
-        g.setColour (hot ? sk.lcdText : sk.screenText);
-        g.setFont (monoFont (12.0f));
-        g.drawText (fmt::hz (pv (pid::xover (i))), box, Justification::centred);
+        g.setColour (sk.screenDim);
+        g.setFont (panelFont (15.0f, false));
+        g.drawText ("Double-click to add a node. Only the region of each node is processed.",
+                    plot.withTrimmedBottom (plot.getHeight() * 0.55f), Justification::centredBottom);
     }
 }
 
 void Display::paintSpectral (Graphics& g)
 {
+    // live per-frequency gain of the spectral engine (only ever non-zero inside nodes)
     const auto& sk = skinOf (*this);
-    const float lo = pv (pid::specLow), hi = pv (pid::specHigh);
-    const float xl = xForFreq (lo), xh = xForFreq (hi);
-    const bool rangeOn = pv (pid::specOn) > 0.5f;
-    if (rangeOn)
-    {
-        g.setColour (Colours::black.withAlpha (sk.screen.getPerceivedBrightness() > 0.5f ? 0.12f : 0.55f));
-        g.fillRect (Rectangle<float>::leftTopRightBottom (plot.getX(), plot.getY(), xl, plot.getBottom()));
-        g.fillRect (Rectangle<float>::leftTopRightBottom (xh, plot.getY(), plot.getRight(), plot.getBottom()));
-    }
-
     const float cy = yForGain (0.0f);
     constexpr int np = tr::SpectralEngine::displayPoints;
     Path p;
@@ -434,27 +386,6 @@ void Display::paintSpectral (Graphics& g)
         g.setColour (sk.boost.withAlpha (0.8f));
         g.fillPath (p);
     }
-
-    for (int e = 0; e < 2; ++e)
-    {
-        const float x = e == 0 ? xl : xh;
-        const bool hot = hoverEdge == e || (drag == Drag::specEdge && dragIndex == e);
-        const bool sel = selectedNode < 0;
-        g.setColour (hot || sel ? sk.cut.withAlpha (rangeOn ? 1.0f : 0.5f) : sk.screenText.withAlpha (rangeOn ? 0.8f : 0.3f));
-        if (rangeOn)
-            g.drawLine (x, plot.getY(), x, plot.getBottom(), hot ? 2.5f : 1.5f);
-        else
-        {
-            const float dashes[] = { 4.0f, 4.0f };
-            g.drawDashedLine (Line<float> (x, plot.getY(), x, plot.getBottom()), dashes, 2, 1.5f);
-        }
-        auto box = Rectangle<float> (rangeOn ? 86.0f : 120.0f, 18.0f).withCentre ({ x, plot.getY() + 14.0f }).constrainedWithin (plot);
-        g.setColour (sk.lcd.withAlpha (0.9f));
-        g.fillRoundedRectangle (box, 3.0f);
-        g.setColour ((hot ? sk.lcdText : sk.screenText).withAlpha (rangeOn ? 1.0f : 0.5f));
-        g.setFont (monoFont (12.0f));
-        g.drawText (fmt::hz (e == 0 ? lo : hi) + (rangeOn ? "" : " OFF"), box, Justification::centred);
-    }
 }
 
 //==============================================================================
@@ -472,29 +403,6 @@ int Display::hitNode (Point<float> p) const
     return best;
 }
 
-int Display::hitCrossover (Point<float> p) const
-{
-    const int nb = (int) pv (pid::numBands);
-    for (int i = 0; i < nb - 1; ++i)
-        if (std::abs (p.x - xForFreq (pv (pid::xover (i)))) < 6.0f) return i;
-    return -1;
-}
-
-int Display::hitSpecEdge (Point<float> p) const
-{
-    if (std::abs (p.x - xForFreq (pv (pid::specLow))) < 6.0f) return 0;
-    if (std::abs (p.x - xForFreq (pv (pid::specHigh))) < 6.0f) return 1;
-    return -1;
-}
-
-int Display::bandAt (float x) const
-{
-    const int nb = (int) pv (pid::numBands);
-    for (int i = 0; i < nb - 1; ++i)
-        if (x < xForFreq (pv (pid::xover (i)))) return i;
-    return nb - 1;
-}
-
 void Display::toggleActive (int i)
 {
     const bool on = active (i);
@@ -504,14 +412,14 @@ void Display::toggleActive (int i)
 
 void Display::showNodeMenu (int i)
 {
-    const bool boost = (int) pv (nid (i, "mode")) == (int) tr::Mode::Boost;
+    const bool boost = pv (nid (i, "aMode")) > 0.5f;
     PopupMenu m;
     m.setLookAndFeel (&getLookAndFeel());
     m.addSectionHeader ("NODE " + String (i + 1));
     m.addItem (1, "Active", true, active (i));
     m.addSeparator();
-    m.addItem (2, "Cut", true, ! boost);
-    m.addItem (3, "Boost", true, boost);
+    m.addItem (2, "Attack: Cut", true, ! boost);
+    m.addItem (3, "Attack: Boost", true, boost);
     m.addSeparator();
     m.addItem (4, "Remove");
     m.showMenuAsync (PopupMenu::Options().withMousePosition(), [safe = SafePointer<Display> (this), i] (int r)
@@ -519,7 +427,7 @@ void Display::showNodeMenu (int i)
         if (safe == nullptr || r == 0) return;
         auto& d = *safe;
         if (r == 1) d.toggleActive (i);
-        else if (r == 2 || r == 3) d.setParam (d.nid (i, "mode"), r == 3 ? 1.0f : 0.0f);
+        else if (r == 2 || r == 3) d.setParam (d.nid (i, "aMode"), r == 3 ? 1.0f : 0.0f);
         else if (r == 4)
         {
             UndoHistory::Group group (d.proc.undo, "Remove Node " + String (i + 1));
@@ -532,22 +440,20 @@ void Display::showNodeMenu (int i)
 void Display::mouseMove (const MouseEvent& e)
 {
     const int engine = (int) pv (pid::engine);
-    const bool hasNodes = engine != pid::multiband;
+    const bool hasNodes = true;
+    juce::ignoreUnused (engine);
     hoverPos = e.position;
     hoverNode = hasNodes ? hitNode (e.position) : -1;
-    hoverCrossover = engine == pid::multiband ? hitCrossover (e.position) : -1;
-    hoverEdge = engine == pid::spectral && hoverNode < 0 ? hitSpecEdge (e.position) : -1;
     bool overPower = false;
     if (hasNodes)
         for (int i = 0; i < pid::numNodes; ++i)
             overPower = overPower || (labelShown (i) && powerRect (i).contains (e.position));
     setMouseCursor (overPower ? MouseCursor::PointingHandCursor
                     : hoverNode >= 0 ? MouseCursor::DraggingHandCursor
-                    : (hoverCrossover >= 0 || hoverEdge >= 0) ? MouseCursor::LeftRightResizeCursor
-                                                              : MouseCursor::NormalCursor);
+                                        : MouseCursor::NormalCursor);
 }
 
-void Display::mouseExit (const MouseEvent&) { hoverNode = hoverCrossover = hoverEdge = -1; hoverPos = {}; }
+void Display::mouseExit (const MouseEvent&) { hoverNode = -1; hoverPos = {}; }
 
 void Display::mouseDown (const MouseEvent& e)
 {
@@ -555,7 +461,7 @@ void Display::mouseDown (const MouseEvent& e)
     drag = Drag::none;
     dragIndex = -1;
 
-    if (engine == pid::nodes || engine == pid::spectral)
+    juce::ignoreUnused (engine);
     {
         // the power icon on a node's label
         for (int i : { selectedNode, hoverNode })
@@ -575,33 +481,6 @@ void Display::mouseDown (const MouseEvent& e)
             drag = Drag::node;
             dragIndex = n;
             dragParam = nid (n, "freq");
-        }
-        else if (engine == pid::spectral)
-        {
-            const int edge = hitSpecEdge (e.position);
-            if (edge >= 0)
-            {
-                selectedNode = -1; // the range layer
-                if (onSelectNode) onSelectNode (-1);
-                drag = Drag::specEdge;
-                dragIndex = edge;
-                dragParam = edge == 0 ? pid::specLow : pid::specHigh;
-            }
-        }
-    }
-    else
-    {
-        const int x = hitCrossover (e.position);
-        if (x >= 0)
-        {
-            drag = Drag::crossover;
-            dragIndex = x;
-            dragParam = pid::xover (x);
-        }
-        else
-        {
-            selectedBand = bandAt (e.position.x);
-            if (onSelectBand) onSelectBand (selectedBand);
         }
     }
 
@@ -630,18 +509,6 @@ void Display::mouseDrag (const MouseEvent& e)
     else
         f = freqForX (e.position.x);
 
-    if (drag == Drag::crossover)
-    {
-        // keep crossovers ordered
-        const int nb = (int) pv (pid::numBands);
-        const float lo = dragIndex > 0 ? pv (pid::xover (dragIndex - 1)) * 1.13f : fMin;
-        const float hi = dragIndex < nb - 2 ? pv (pid::xover (dragIndex + 1)) / 1.13f : fMax;
-        f = jlimit (lo, hi, f);
-    }
-    else if (drag == Drag::specEdge)
-    {
-        f = dragIndex == 0 ? jmin (f, pv (pid::specHigh) / 1.26f) : jmax (f, pv (pid::specLow) * 1.26f);
-    }
     p->setValueNotifyingHost (p->convertTo0to1 (jlimit (fMin, fMax, f)));
     if (e.mods.isShiftDown()) { dragStartNorm = p->getValue(); dragStartX = e.position.x; }
 }
@@ -665,7 +532,6 @@ void Display::mouseDoubleClick (const MouseEvent& e)
         setParam (nid (n, "on"), 0.0f);
         return;
     }
-    if (engine == pid::spectral && hitSpecEdge (e.position) >= 0) return;
     for (int i = 0; i < pid::numNodes; ++i)
     {
         if (! placed (i))

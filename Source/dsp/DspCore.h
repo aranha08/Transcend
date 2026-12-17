@@ -4,6 +4,8 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cmath>
 #include <vector>
 
@@ -30,103 +32,169 @@ inline float smoothstep (float e0, float e1, float x) noexcept
 
 //==============================================================================
 enum class Mode : int { Cut = 0, Boost = 1 };
+enum class DetectorType : int { Level = 0, Flux = 1 };
 
-/** How a detected transient is turned into gain for one point (node / band / spectrum). */
-struct Shape
-{
-    Mode mode = Mode::Cut;
-    float cutDb = 6.0f;   // maximum attenuation applied to transients (Cut mode)
-    float boostDb = 6.0f; // maximum emphasis applied to transients (Boost mode)
-};
-
-/** Detector timing for one point. Each node / band can follow the global values or use its own. */
+/** Timing and threshold of one node (the processor resolves linking to the global values). */
 struct Dynamics
 {
-    float speedMs = 25.0f;     // how long a transient is treated
-    float sensitivity = 0.55f; // 0..1, how readily onsets are detected
+    float attackMs = 1.0f;     // how fast the gain moves away from 0 dB
+    float releaseMs = 80.0f;   // how fast it returns
+    float thresholdDb = 6.0f;  // how far above its body a sound must rise to count as a transient
+    float adapt = 0.0f;        // 0..1: raises the threshold in dense passages
 };
 
 /** One node: a dynamic bell in the Nodes engine, a weighted region in the Spectral engine. */
 struct NodeParams
 {
-    bool on = false;      // placed and active (the processor resolves both switches)
+    bool on = false;          // placed and active (the processor resolves both switches)
     float freq = 1000.0f;
     float q = 1.0f;
-    Shape shape;
-    Dynamics dyn;         // this node's speed / sensitivity (the processor resolves global linking)
+    float attackDb = 0.0f;    // signed gain on the transient (+ boost, - cut)
+    float sustainDb = 0.0f;   // signed gain on the body after the transient
+    Dynamics dyn;
+    DetectorType detector = DetectorType::Flux; // Spectral engine only
+    float focus = 0.0f;                         // Spectral engine only: 0 = per bin, 1 = whole node
 };
 
-/**
-    Maps "transient excess" (dB above the sensitivity threshold) to a gain in dB.
-
-    Cut   : transients are attenuated, up to -cutDb.
-    Boost : transients are emphasised, up to +boostDb.
-*/
-inline float transientGainDb (float excessDb, const Shape& s) noexcept
-{
-    if (excessDb <= 0.0f)
-        return 0.0f;
-
-    const float lo = 1.0f - std::exp (-excessDb * 0.25f);
-    return s.mode == Mode::Boost ? s.boostDb * lo : -s.cutDb * lo;
-}
-
 //==============================================================================
-/** Detector coefficients (one set per node / band, or one shared set for the spectral engine). */
-struct DetectorSettings
+/**
+    Detection model, shared by both engines.
+
+    A point (one FFT bin, one node region or one Nodes-engine band) follows its
+    level three ways, all in dB:
+      fast  : the instantaneous level (attack immediate, 5 ms release)
+      body  : a 20 ms follower: what the sound has been doing just before
+      tail  : follows the body up at once and falls with a 150 ms time constant
+    rise  = fast - body : how far the sound jumps above its own body (the transient)
+    decay = tail - body : how fast the body is dying away (the sustain / tail phase)
+    A steady sound has rise = decay = 0 (decay is measured on the smooth body, so
+    the ripple of a steady tone doesn't count), and it is never touched.
+*/
+struct DetectionCoefs
 {
-    float fastAtt = 0, fastRel = 0, slowAtt = 0, slowRel = 0;
-    float thresholdDb = 6.0f;
+    float fastAtt = 0.0f, fastRel = 0.0f, bodyAtt = 0.0f, bodyRel = 0.0f, tail = 0.0f, adaptAvg = 0.0f;
     float gate = 1.0e-7f; // power floor (≈ -70 dBFS) below which nothing is detected
 
-    /** speedMs: how long a transient is treated. sensitivity: 0..1. rate: detector rate in Hz. */
-    void set (double rate, float speedMs, float sensitivity, float gatePower = 1.0e-7f) noexcept
+    void set (double rate, float gatePower, bool instantAttack)
     {
-        const double fastRelMs = std::max (4.0, speedMs * 0.5);
-        fastAtt = onePoleCoef (0.08, rate);
-        fastRel = onePoleCoef (fastRelMs, rate);
-        slowAtt = onePoleCoef (speedMs, rate);
-        slowRel = onePoleCoef (fastRelMs * 3.0, rate);
-        thresholdDb = 1.0f + (1.0f - std::clamp (sensitivity, 0.0f, 1.0f)) * 11.0f;
+        fastAtt = instantAttack ? 0.0f : onePoleCoef (0.08, rate);
+        fastRel = onePoleCoef (5.0, rate);
+        bodyAtt = onePoleCoef (20.0, rate);
+        bodyRel = onePoleCoef (40.0, rate);
+        tail = onePoleCoef (150.0, rate);
+        adaptAvg = onePoleCoef (1000.0, rate);
         gate = gatePower;
     }
+};
 
-    /** Called once per block per node / band: a handful of exp() calls, cheaper than caching them.
-        (A cached variant measured ~50% slower at 8x oversampling: extra state in this hot struct.) */
-    void update (double rate, const Dynamics& d) noexcept { set (rate, d.speedMs, d.sensitivity); }
+struct PointDetector
+{
+    float ef = 0.0f, fDb = -120.0f, bodyDb = -120.0f, tailDb = -120.0f;
+    float rise = 0.0f, decay = 0.0f;
+
+    void reset() noexcept { *this = {}; }
+
+    /** power: linear power of this point. Updates rise / decay. */
+    void process (float power, const DetectionCoefs& c) noexcept
+    {
+        ef = power > ef ? c.fastAtt * ef + (1.0f - c.fastAtt) * power
+                        : c.fastRel * ef + (1.0f - c.fastRel) * power;
+        fDb = std::max (-120.0f, powerToDb (ef));
+        bodyDb = fDb + (bodyDb - fDb) * (fDb > bodyDb ? c.bodyAtt : c.bodyRel);
+        tailDb = bodyDb > tailDb ? bodyDb : bodyDb + (tailDb - bodyDb) * c.tail;
+        if (ef < c.gate) { rise = decay = 0.0f; return; }
+        rise = fDb - bodyDb;
+        decay = tailDb - bodyDb;
+    }
+};
+
+/** Turns rise / decay into a gain (dB) for one node: threshold, adapt, attack / sustain, attack / release times. */
+struct Shaper
+{
+    float avgRise = 0.0f; // running average of the positive rise (for Adapt)
+    float effThr = 6.0f;
+    float attCoef = 0.0f, relCoef = 0.0f;
+
+    void reset() noexcept { avgRise = 0.0f; }
+
+    void setTimes (const Dynamics& d, double rate) noexcept
+    {
+        attCoef = onePoleCoef (std::max (0.01f, d.attackMs), rate);
+        relCoef = onePoleCoef (std::max (1.0f, d.releaseMs), rate);
+    }
+
+    /** Once per detection step with the node-level rise: updates the adaptive threshold. */
+    void updateThreshold (float nodeRise, const Dynamics& d, const DetectionCoefs& c) noexcept
+    {
+        avgRise = std::max (0.0f, nodeRise) + (avgRise - std::max (0.0f, nodeRise)) * c.adaptAvg;
+        effThr = d.thresholdDb + d.adapt * 1.5f * avgRise;
+    }
+
+    /**
+        One detection step. Two gain states (dB):
+          gA follows the transient amount t (rise above the threshold) x attack gain;
+          gS follows the sustain amount s (the body dying away by more than 1 dB) x sustain gain.
+        Each moves away from 0 dB at the attack time and back at the release time, so Release
+        holds the treatment. gS also lets go at the attack time as soon as a new transient
+        arrives, so a sustain cut never dulls the next hit. Returns the total gain (dB).
+    */
+    float step (float& gA, float& gS, float rise, float decay, float attackDb, float sustainDb) const noexcept
+    {
+        const float t = rise > effThr ? 1.0f - std::exp (-(rise - effThr) * 0.25f) : 0.0f;
+        const float s = decay > 1.0f ? (1.0f - std::exp (-(decay - 1.0f) * (1.0f / 6.0f))) * (1.0f - t) : 0.0f;
+        const float tA = t * attackDb, tS = s * sustainDb;
+        gA = tA + (gA - tA) * (std::abs (tA) > std::abs (gA) ? attCoef : relCoef);
+        gS = tS + (gS - tS) * ((t > 0.0f || std::abs (tS) > std::abs (gS)) ? attCoef : relCoef);
+        return gA + gS;
+    }
 };
 
 //==============================================================================
-/**
-    Differential-envelope transient detector working on signal power.
-    A fast follower tracks the attack, a slow follower tracks the body; the
-    ratio of the two (in dB) rises only on onsets. Returns the excess in dB
-    above the sensitivity threshold.
-*/
-struct Detector
+/** Lock-free history of one node's detection, written by the audio thread, read by the GUI. */
+struct Scope
 {
-    float ef = 0.0f;         // fast power follower (linear)
-    float esDb = -120.0f;    // slow follower, in dB: the transient window decays linearly in dB
+    static constexpr int size = 2048;
+    struct Point { std::atomic<float> rise { 0.0f }, thr { 0.0f }, gain { 0.0f }; };
 
-    void reset() noexcept { ef = 0.0f; esDb = -120.0f; }
+    std::array<Point, size> data {};
+    std::atomic<int> write { 0 };
+    std::atomic<float> period { 0.005f }; // seconds between points
 
-    float process (float power, const DetectorSettings& d) noexcept
+    void push (float rise, float thr, float gain) noexcept
     {
-        ef = power > ef ? d.fastAtt * ef + (1.0f - d.fastAtt) * power
-                        : d.fastRel * ef + (1.0f - d.fastRel) * power;
-        return fromFast (d);
+        const int w = write.load (std::memory_order_relaxed);
+        data[(size_t) w].rise.store (rise, std::memory_order_relaxed);
+        data[(size_t) w].thr.store (thr, std::memory_order_relaxed);
+        data[(size_t) w].gain.store (gain, std::memory_order_relaxed);
+        write.store ((w + 1) & (size - 1), std::memory_order_release);
     }
 
-    /** Shared by the spectral engine, which updates `ef` itself. */
-    float fromFast (const DetectorSettings& d) noexcept
+    /** The point `back` steps before the newest one (0 = newest). */
+    void read (int back, float& rise, float& thr, float& gain) const noexcept
     {
-        const float fDb = std::max (-120.0f, powerToDb (ef));
-        const float c = fDb > esDb ? d.slowAtt : d.slowRel;
-        esDb = fDb + (esDb - fDb) * c;
+        const int i = (write.load (std::memory_order_acquire) - 1 - back) & (size - 1);
+        rise = data[(size_t) i].rise.load (std::memory_order_relaxed);
+        thr = data[(size_t) i].thr.load (std::memory_order_relaxed);
+        gain = data[(size_t) i].gain.load (std::memory_order_relaxed);
+    }
+};
 
-        if (ef < d.gate)
-            return 0.0f;
-        return std::max (0.0f, fDb - esDb - d.thresholdDb);
+/** Collects the largest rise between scope points (so short transients always show). */
+struct ScopeFeed
+{
+    float maxRise = 0.0f, elapsed = 0.0f;
+
+    void add (Scope& s, float rise, float thr, float gainDb, float dt) noexcept
+    {
+        maxRise = std::max (maxRise, rise);
+        elapsed += dt;
+        if (elapsed >= 0.005f)
+        {
+            s.period.store (elapsed, std::memory_order_relaxed);
+            s.push (maxRise, thr, gainDb);
+            maxRise = 0.0f;
+            elapsed = 0.0f;
+        }
     }
 };
 
@@ -165,8 +233,6 @@ struct Svf
 
     /** Unity-peak bandpass (constant 0 dB at the centre). */
     inline float bandpass (float x) noexcept { float v1, v2; tick (x, v1, v2); return k * v1; }
-    inline float lowpass  (float x) noexcept { float v1, v2; tick (x, v1, v2); return v2; }
-    inline float highpass (float x) noexcept { float v1, v2; tick (x, v1, v2); return x - k * v1 - v2; }
 
     /** Bell with per-sample gain. `baseK` = 1/Q; A = 10^(dB/40). Constant-Q, modulation-safe. */
     inline float bell (float x, float baseK, float A) noexcept
@@ -182,46 +248,6 @@ struct Svf
         ic2 = 2.0f * v2 - ic2;
         return x + kk * (A * A - 1.0f) * v1;
     }
-};
-
-/** 4th-order Linkwitz-Riley crossover (two cascaded Butterworth sections per side). */
-struct LR4
-{
-    Svf lp1, lp2, hp1, hp2;
-
-    void setup (double f, double fs) noexcept
-    {
-        constexpr double q = 0.70710678118654752;
-        for (auto* s : { &lp1, &lp2, &hp1, &hp2 })
-        {
-            // keep the filter state when only the frequency moves (glitch-free sweeps)
-            const float i1 = s->ic1, i2 = s->ic2;
-            s->setup (f, q, fs);
-            s->ic1 = i1; s->ic2 = i2;
-        }
-    }
-    void reset() noexcept { lp1.reset(); lp2.reset(); hp1.reset(); hp2.reset(); }
-
-    inline void split (float x, float& lo, float& hi) noexcept
-    {
-        lo = lp2.lowpass (lp1.lowpass (x));
-        hi = hp2.highpass (hp1.highpass (x));
-    }
-};
-
-/** LR4 low+high sum is exactly a 2nd-order all-pass at the same frequency with Q = 1/sqrt 2:
-    (1 + s^4) / (1 + sqrt2 s + s^2)^2 = (1 - sqrt2 s + s^2) / (1 + sqrt2 s + s^2). One SVF instead of four. */
-struct LR4Allpass
-{
-    Svf f;
-    void setup (double freq, double fs) noexcept
-    {
-        const float a = f.ic1, b = f.ic2;
-        f.setup (freq, 0.70710678118654752, fs);
-        f.ic1 = a; f.ic2 = b;
-    }
-    void reset() noexcept { f.reset(); }
-    inline float process (float x) noexcept { float v1, v2; f.tick (x, v1, v2); return x - 2.0f * f.k * v1; }
 };
 
 //==============================================================================
@@ -251,6 +277,7 @@ struct DelayLine
     inline void advance() noexcept { pos = (pos + 1) & (size - 1); }
 };
 
+//==============================================================================
 /**
     How strongly a node at f0 with quality q acts at frequency f (0..1): a smooth bell
     on a log-frequency axis whose half-height width equals the bell bandwidth for that Q.

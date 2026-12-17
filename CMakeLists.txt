@@ -65,7 +65,8 @@ set_target_properties(TranscendFonts PROPERTIES POSITION_INDEPENDENT_CODE TRUE)
 target_sources(Transcend PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
-    Source/gui/Display.cpp)
+    Source/gui/Display.cpp
+    Source/gui/DetectionView.cpp)
 
 target_include_directories(Transcend PRIVATE Source)
 
@@ -115,7 +116,8 @@ if(TRANSCEND_TESTS)
         tests/ProcessorTests.cpp
         Source/PluginProcessor.cpp
         Source/PluginEditor.cpp
-        Source/gui/Display.cpp)
+        Source/gui/Display.cpp
+        Source/gui/DetectionView.cpp)
     target_include_directories(TranscendTests PRIVATE Source)
     transcend_jcc(TranscendTests)
     target_compile_definitions(TranscendTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
@@ -130,7 +132,8 @@ if(TRANSCEND_SNAPSHOT)
         tools/Snapshot.cpp
         Source/PluginProcessor.cpp
         Source/PluginEditor.cpp
-        Source/gui/Display.cpp)
+        Source/gui/Display.cpp
+        Source/gui/DetectionView.cpp)
     target_include_directories(TranscendSnapshot PRIVATE Source)
     target_compile_definitions(TranscendSnapshot PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
     target_link_libraries(TranscendSnapshot PRIVATE TranscendFonts juce::juce_audio_utils juce::juce_dsp

@@ -23,18 +23,20 @@ const String cmdKey = "Cmd";
 #else
 const String cmdKey = "Ctrl";
 #endif
+
+constexpr double gainSnap = 0.3, adaptSnap = 3.0; // click into 0 dB / 0 % when this close
 } // namespace
 
 //==============================================================================
 Knob::Knob()
 {
-    title.setFont (panelFont (12.0f));
+    title.setFont (panelFont (11.5f));
     title.setJustificationType (Justification::centred);
     title.setInterceptsMouseClicks (false, false);
     addAndMakeVisible (title);
 
     slider.setSliderStyle (Slider::RotaryHorizontalVerticalDrag);
-    slider.setTextBoxStyle (Slider::TextBoxBelow, false, 90, 24);
+    slider.setTextBoxStyle (Slider::TextBoxBelow, false, 86, 22);
     slider.setRotaryParameters (MathConstants<float>::pi * 1.2f, MathConstants<float>::pi * 2.8f, true);
     slider.setMouseDragSensitivity (220);
     slider.setVelocityBasedMode (false);
@@ -42,11 +44,13 @@ Knob::Knob()
     addAndMakeVisible (slider);
 }
 
-void Knob::bind (AudioProcessorValueTreeState& s, const String& id, const String& t, const char* accent)
+void Knob::bind (AudioProcessorValueTreeState& s, const String& id, const String& t, const char* accent, double snapZeroWithin)
 {
     att.reset();
     title.setText (t.toUpperCase(), dontSendNotification);
     slider.getProperties().set ("accent", accent);
+    slider.snapWithin = snapZeroWithin;
+    slider.snapTo = 0.0;
     att = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (s, id, slider);
     if (auto* p = s.getParameter (id))
         slider.setDoubleClickReturnValue (true, p->convertFrom0to1 (p->getDefaultValue()));
@@ -65,9 +69,8 @@ void Knob::unbind()
 
 void Knob::resized()
 {
-    // all knobs share one size across panels
     auto r = getLocalBounds();
-    title.setBounds (r.removeFromTop (18));
+    title.setBounds (r.removeFromTop (16));
     slider.setBounds (r.withSizeKeepingCentre (jmin (r.getWidth(), 92), r.getHeight()));
 }
 
@@ -174,12 +177,13 @@ void TranscendEditor::Content::paint (Graphics& g)
     }
 }
 
-TranscendEditor::TranscendEditor (TranscendProcessor& p) : AudioProcessorEditor (p), proc (p), display (p)
+TranscendEditor::TranscendEditor (TranscendProcessor& p) : AudioProcessorEditor (p), proc (p), display (p), detection (p)
 {
     setLookAndFeel (&lnf);
     addAndMakeVisible (content);
 
     content.addAndMakeVisible (display);
+    content.addAndMakeVisible (detection);
     content.addAndMakeVisible (engineSel);
     engineSel.bind (proc.apvts, pid::engine);
 
@@ -196,11 +200,18 @@ TranscendEditor::TranscendEditor (TranscendProcessor& p) : AudioProcessorEditor 
     skinBox.onChange = [this] { applySkin (skinBox.getSelectedItemIndex(), true); };
     content.addAndMakeVisible (skinBox);
 
+    // oversampling (Nodes) and FFT size (Spectral) share one slot in the header
     for (auto& name : pid::osNames)
         osBox.addItem ("OS " + name, osBox.getNumItems() + 1);
-    osBox.setTooltip ("Oversampling (Nodes and Multiband)");
-    content.addAndMakeVisible (osBox);
+    osBox.setTooltip ("Oversampling of the Nodes engine");
+    content.addChildComponent (osBox);
     osAtt = std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, pid::oversampling, osBox);
+    for (auto& name : pid::resNames)
+        resBox.addItem ("FFT " + name, resBox.getNumItems() + 1);
+    resBox.setTooltip ("FFT size of the Spectral engine. Smaller = tighter timing and less latency; larger = finer frequency "
+                       "resolution, needed for narrow nodes and low frequencies (scaled up automatically above 60 kHz)");
+    content.addChildComponent (resBox);
+    resAtt = std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, pid::resolution, resBox);
 
     for (auto* b : { &scBtn, &deltaBtn })
     {
@@ -212,57 +223,55 @@ TranscendEditor::TranscendEditor (TranscendProcessor& p) : AudioProcessorEditor 
     scAtt = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, pid::sidechain, scBtn);
     deltaAtt = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, pid::delta, deltaBtn);
 
-    // point panel
+    // node panel
     pointTitle.setFont (panelFont (13.0f).withExtraKerningFactor (0.12f));
     content.addAndMakeVisible (pointTitle);
     for (int i = 0; i < pid::numNodes; ++i)
     {
         auto* b = pointBtns.add (new TextButton (String (i + 1)));
-        b->onClick = [this, i] { if (shownEngine == pid::multiband) selectBand (i); else selectNode (i); };
+        b->onClick = [this, i] { selectNode (i); };
         content.addAndMakeVisible (b);
     }
-    rangeBtn.onClick = [this] { selectNode (-1); };
-    rangeBtn.setTooltip ("The range layer: processes everything between the low and high limit, outside the nodes");
-    content.addAndMakeVisible (rangeBtn);
     activeBtn.onClick = [this] { toggleActive(); };
     content.addAndMakeVisible (activeBtn);
     linkBtn.setClickingTogglesState (false);
     linkBtn.onClick = [this] { toggleLink(); };
     content.addAndMakeVisible (linkBtn);
-    content.addAndMakeVisible (modeSel);
-    content.addAndMakeVisible (bandCount);
-    bandCount.bind (proc.apvts, pid::numBands);
-    for (auto* l : { &bandCountLabel, &resLabel })
+    for (auto [l, t] : { std::pair { &attackLabel, "ATTACK" }, std::pair { &sustainLabel, "SUSTAIN" }, std::pair { &detLabel, "DETECT" } })
     {
+        l->setText (t, dontSendNotification);
         l->setFont (panelFont (11.0f));
         l->setJustificationType (Justification::centredRight);
         content.addAndMakeVisible (l);
     }
-    bandCountLabel.setText ("BANDS", dontSendNotification);
-    spectralHint.setText ("The range uses the GLOBAL\nSpeed and Sensitivity", dontSendNotification);
-    spectralHint.setFont (panelFont (12.0f, false));
-    spectralHint.setJustificationType (Justification::centred);
-    content.addChildComponent (spectralHint);
-    resLabel.setText ("FFT", dontSendNotification);
-    resBox.addItemList (pid::resNames, 1);
-    content.addAndMakeVisible (resBox);
-    resAtt = std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, pid::resolution, resBox);
-    resBox.setTooltip ("FFT size. Smaller = tighter timing and less latency; larger = finer frequency resolution, "
-                       "needed for narrow nodes and low frequencies (scaled up automatically above 60 kHz)");
+    content.addAndMakeVisible (attackMode);
+    content.addAndMakeVisible (sustainMode);
+    content.addAndMakeVisible (detSel);
+    attackMode.buttons[0]->setTooltip ("Attack: cut the transient");
+    attackMode.buttons[1]->setTooltip ("Attack: boost the transient");
+    sustainMode.buttons[0]->setTooltip ("Sustain: cut the body after the transient");
+    sustainMode.buttons[1]->setTooltip ("Sustain: boost the body after the transient");
+    detSel.buttons[0]->setTooltip ("Level: each bin's rise above its own body");
+    detSel.buttons[1]->setTooltip ("Flux: rise above the body of the bin and its neighbours, so vibrato and pitch glides don't count");
 
-    for (auto& k : pointKnobs) content.addChildComponent (k);
-    for (auto& k : dynKnobs) content.addAndMakeVisible (k);
-    dynKnobs[0].bind (proc.apvts, pid::speed, "Speed");
-    dynKnobs[1].bind (proc.apvts, pid::sens, "Sensitivity");
-    dynKnobs[2].bind (proc.apvts, pid::look, "Lookahead");
-    dynKnobs[3].bind (proc.apvts, pid::mix, "Mix");
-    dynKnobs[4].bind (proc.apvts, pid::output, "Output");
-    dynKnobs[0].slider.setTooltip ("How long each transient is treated. Used by Spectral and by every linked node / band.");
-    dynKnobs[1].slider.setTooltip ("How readily onsets are detected. Used by Spectral and by every linked node / band.");
-    dynKnobs[2].slider.setTooltip ("Delays the audio so the gain change lands on the very first sample of the attack (adds latency)");
+    for (auto& k : rowA) content.addChildComponent (k);
+    for (auto& k : rowB) content.addChildComponent (k);
+    for (auto& k : globalA) content.addAndMakeVisible (k);
+    for (auto& k : globalB) content.addAndMakeVisible (k);
+    globalA[0].bind (proc.apvts, pid::attack, "Attack Time");
+    globalA[1].bind (proc.apvts, pid::release, "Release");
+    globalA[2].bind (proc.apvts, pid::thresh, "Threshold");
+    globalA[3].bind (proc.apvts, pid::adapt, "Adapt", "cut", adaptSnap);
+    globalB[0].bind (proc.apvts, pid::look, "Lookahead");
+    globalB[1].bind (proc.apvts, pid::mix, "Mix");
+    globalB[2].bind (proc.apvts, pid::output, "Output");
+    globalA[0].slider.setTooltip ("How fast the gain reacts. Used by every linked node.");
+    globalA[1].slider.setTooltip ("How fast the gain recovers. Used by every linked node.");
+    globalA[2].slider.setTooltip ("How far above its own body a sound must rise to count as a transient. Used by every linked node.");
+    globalA[3].slider.setTooltip ("Raises the threshold in dense passages. 0 = the threshold is exactly the line you set.");
+    globalB[0].slider.setTooltip ("Nodes engine: delays the audio so the gain change lands on the very first sample of the attack (adds latency)");
 
     display.onSelectNode = [this] (int i) { selectNode (i); };
-    display.onSelectBand = [this] (int i) { selectBand (i); };
 
     // skin: the one saved with this instance, otherwise the user's default
     auto skinName = proc.apvts.state.getProperty (skinProperty).toString();
@@ -273,13 +282,19 @@ TranscendEditor::TranscendEditor (TranscendProcessor& p) : AudioProcessorEditor 
     setWantsKeyboardFocus (true);
     setResizable (true, true);
     getConstrainer()->setFixedAspectRatio ((double) baseW / baseH);
-    setResizeLimits (baseW * 3 / 4, baseH * 3 / 4, baseW * 2, baseH * 2);
+    setResizeLimits (baseW * 2 / 3, baseH * 2 / 3, baseW * 2, baseH * 2);
     setSize (baseW, baseH);
 
-    // Spectral: open on the first placed node (its own controls), or on the range if there is none
-    for (int i = 0; i < pid::numNodes && selSpec < 0; ++i)
-        if (proc.apvts.getRawParameterValue (pid::snode (i, "on"))->load() > 0.5f)
-            selSpec = i;
+    // open on the first placed node of each engine
+    auto firstPlaced = [this] (std::function<String (int, const char*)> id)
+    {
+        for (int i = 0; i < pid::numNodes; ++i)
+            if (proc.apvts.getRawParameterValue (id (i, "on"))->load() > 0.5f)
+                return i;
+        return 0;
+    };
+    selSpec = firstPlaced (pid::snode);
+    selNode = firstPlaced (pid::node);
 
     rebuildPointPanel();
     startTimerHz (15);
@@ -305,57 +320,66 @@ void TranscendEditor::resized()
     head.removeFromRight (8);
     scBtn.setBounds (head.removeFromRight (100));
     head.removeFromRight (10);
-    osBox.setBounds (head.removeFromRight (84));
+    const auto slot = head.removeFromRight (100);
+    osBox.setBounds (slot);
+    resBox.setBounds (slot);
     head.removeFromRight (10);
-    skinBox.setBounds (head.removeFromRight (112));
+    skinBox.setBounds (head.removeFromRight (128));
     head.removeFromRight (14);
     redoBtn.setBounds (head.removeFromRight (32));
     head.removeFromRight (4);
     undoBtn.setBounds (head.removeFromRight (32));
-    engineSel.setBounds (Rectangle<int> (270, head.getY(), 270, head.getHeight()));
+    engineSel.setBounds (Rectangle<int> (290, head.getY(), 220, head.getHeight()));
 
     r.reduce (18, 0);
-    display.setBounds (r.removeFromTop (330));
+    display.setBounds (r.removeFromTop (300));
+    r.removeFromTop (6);
+    detection.setBounds (r.removeFromTop (96));
     r.removeFromTop (14);
-    auto bottom = r.removeFromTop (baseH - 56 - 330 - 14 - 18);
+    auto bottom = r.withTrimmedBottom (18);
 
-    content.pointPanel = bottom.removeFromLeft (590);
+    content.pointPanel = bottom.removeFromLeft (640);
     bottom.removeFromLeft (14);
     content.dynPanel = bottom;
 
-    // point panel
+    // node panel
     auto pp = content.pointPanel.reduced (16, 10);
     auto row = pp.removeFromTop (26);
-    pointTitle.setBounds (row.removeFromLeft (110));
-    rangeBtn.setBounds (row.removeFromLeft (68).withTrimmedRight (4));
+    pointTitle.setBounds (row.removeFromLeft (80));
     for (int i = 0; i < pointBtns.size(); ++i)
         pointBtns[i]->setBounds (row.removeFromLeft (30).withTrimmedRight (3));
     row.removeFromLeft (8);
     activeBtn.setBounds (row.removeFromLeft (74));
+    linkBtn.setBounds (row.removeFromRight (136));
 
     pp.removeFromTop (8);
     auto row2 = pp.removeFromTop (26);
-    modeSel.setBounds (row2.removeFromLeft (170));
-    linkBtn.setBounds (row2.removeFromRight (136));
-    row2.removeFromLeft (18);
-    auto mid = row2;
-    bandCountLabel.setBounds (mid.removeFromLeft (50));
-    mid.removeFromLeft (6);
-    bandCount.setBounds (mid.removeFromLeft (160));
-    resLabel.setBounds (row2.removeFromLeft (36));
+    attackLabel.setBounds (row2.removeFromLeft (56));
     row2.removeFromLeft (6);
-    resBox.setBounds (row2.removeFromLeft (92));
+    attackMode.setBounds (row2.removeFromLeft (118));
+    row2.removeFromLeft (10);
+    sustainLabel.setBounds (row2.removeFromLeft (64));
+    row2.removeFromLeft (6);
+    sustainMode.setBounds (row2.removeFromLeft (118));
+    row2.removeFromLeft (10);
+    detLabel.setBounds (row2.removeFromLeft (56));
+    row2.removeFromLeft (6);
+    detSel.setBounds (row2.removeFromLeft (118));
 
-    pp.removeFromTop (8);
-    const int kw = pp.getWidth() / (int) pointKnobs.size();
-    for (auto& k : pointKnobs) k.setBounds (pp.removeFromLeft (kw).reduced (3, 0));
-    spectralHint.setBounds (pointKnobs[3].getBounds().getUnion (pointKnobs[4].getBounds()).withSizeKeepingCentre (200, 40));
+    pp.removeFromTop (6);
+    const int rowH = pp.getHeight() / 2;
+    auto ra = pp.removeFromTop (rowH), rb = pp;
+    const int kw = ra.getWidth() / (int) rowA.size();
+    for (auto& k : rowA) k.setBounds (ra.removeFromLeft (kw).reduced (3, 2));
+    for (auto& k : rowB) k.setBounds (rb.removeFromLeft (kw).reduced (3, 2));
 
-    // global panel: one knob row aligned with the point panel knobs
-    auto dp = content.dynPanel.reduced (10, 10);
-    const int dw = dp.getWidth() / (int) dynKnobs.size();
-    for (auto& k : dynKnobs)
-        k.setBounds (dp.removeFromLeft (dw).reduced (2, 0).withTop (pointKnobs[0].getY()).withBottom (pointKnobs[0].getBottom()));
+    // global panel: knob rows aligned with the node panel's
+    auto dp = content.dynPanel.reduced (10, 0);
+    const int gw = dp.getWidth() / (int) globalA.size();
+    auto ga = dp.withTop (rowA[0].getY()).withHeight (rowA[0].getHeight());
+    auto gb = dp.withTop (rowB[0].getY()).withHeight (rowB[0].getHeight());
+    for (auto& k : globalA) k.setBounds (ga.removeFromLeft (gw).reduced (3, 0));
+    for (auto& k : globalB) k.setBounds (gb.removeFromLeft (gw).reduced (3, 0));
 }
 
 bool TranscendEditor::keyPressed (const KeyPress& k)
@@ -388,14 +412,15 @@ void TranscendEditor::applySkin (int index, bool rememberAsDefault)
     }
 
     // colours set directly on components (they override the LookAndFeel defaults)
-    for (auto* l : { &bandCountLabel, &resLabel, &spectralHint })
+    for (auto* l : { &attackLabel, &sustainLabel, &detLabel })
         l->setColour (Label::textColourId, sk.dim);
     deltaBtn.setColour (TextButton::buttonOnColourId, sk.boost);
-    modeSel.buttons[0]->setColour (TextButton::buttonOnColourId, sk.cut);
-    modeSel.buttons[1]->setColour (TextButton::buttonOnColourId, sk.boost);
+    for (auto* seg : { &attackMode, &sustainMode })
+    {
+        seg->buttons[0]->setColour (TextButton::buttonOnColourId, sk.cut);
+        seg->buttons[1]->setColour (TextButton::buttonOnColourId, sk.boost);
+    }
     linkBtn.setColour (TextButton::buttonOnColourId, sk.lcdText);
-    for (auto* b : pointBtns)
-        b->removeColour (TextButton::textColourOffId);
 
     sendLookAndFeelChange(); // rebuilds slider text boxes with the new colours
     repaint();
@@ -413,44 +438,29 @@ void TranscendEditor::setWithGesture (const String& id, float value)
 
 String TranscendEditor::pointParam (const char* name) const
 {
-    if (shownEngine == pid::nodes) return pid::node (selNode, name);
-    if (shownEngine == pid::spectral) return selSpec >= 0 ? pid::snode (selSpec, name) : String();
-    if (shownEngine == pid::multiband) return pid::band (selBand, name);
-    return {};
+    return shownEngine == pid::spectral ? pid::snode (selSpec, name) : pid::node (selNode, name);
 }
 
 void TranscendEditor::toggleLink()
 {
-    const auto linkId = pointParam ("link");
-    if (linkId.isEmpty())
-        return;
     auto& s = proc.apvts;
-    const bool linked = s.getRawParameterValue (linkId)->load() > 0.5f;
-    const String who = shownEngine == pid::multiband ? "Band " + String (selBand + 1)
-                                                     : "Node " + String ((shownEngine == pid::nodes ? selNode : selSpec) + 1);
-
-    UndoHistory::Group group (proc.undo, (linked ? "Unlink " : "Link ") + who);
+    const bool linked = s.getRawParameterValue (pointParam ("link"))->load() > 0.5f;
+    UndoHistory::Group group (proc.undo, (linked ? "Unlink Node " : "Link Node ") + String (selected() + 1));
     if (linked)
     {
         // start from the global values, so unlinking never changes the sound
-        setWithGesture (pointParam ("speed"), s.getRawParameterValue (pid::speed)->load());
-        setWithGesture (pointParam ("sens"), s.getRawParameterValue (pid::sens)->load());
+        setWithGesture (pointParam ("att"), s.getRawParameterValue (pid::attack)->load());
+        setWithGesture (pointParam ("rel"), s.getRawParameterValue (pid::release)->load());
+        setWithGesture (pointParam ("thr"), s.getRawParameterValue (pid::thresh)->load());
+        setWithGesture (pointParam ("adapt"), s.getRawParameterValue (pid::adapt)->load());
     }
-    setWithGesture (linkId, linked ? 0.0f : 1.0f);
+    setWithGesture (pointParam ("link"), linked ? 0.0f : 1.0f);
 }
 
-//==============================================================================
 void TranscendEditor::toggleActive()
 {
     auto& s = proc.apvts;
-    if (rangeSelected())
-    {
-        const bool on = s.getRawParameterValue (pid::specOn)->load() > 0.5f;
-        UndoHistory::Group group (proc.undo, on ? "Bypass Range" : "Activate Range");
-        setWithGesture (pid::specOn, on ? 0.0f : 1.0f);
-        return;
-    }
-    const int i = shownEngine == pid::nodes ? selNode : selSpec;
+    const int i = selected();
     const bool placed = s.getRawParameterValue (pointParam ("on"))->load() > 0.5f;
     const bool on = s.getRawParameterValue (pointParam ("active"))->load() > 0.5f;
     if (! placed)
@@ -464,19 +474,13 @@ void TranscendEditor::toggleActive()
     setWithGesture (pointParam ("active"), on ? 0.0f : 1.0f);
 }
 
+//==============================================================================
 void TranscendEditor::selectNode (int i)
 {
     if (shownEngine == pid::spectral)
-        selSpec = jlimit (-1, pid::numNodes - 1, i);
+        selSpec = jlimit (0, pid::numNodes - 1, i);
     else
         selNode = jlimit (0, pid::numNodes - 1, i);
-    rebuildPointPanel();
-}
-
-void TranscendEditor::selectBand (int i)
-{
-    selBand = jlimit (0, (int) proc.apvts.getRawParameterValue (pid::numBands)->load() - 1, i);
-    display.selectedBand = selBand;
     rebuildPointPanel();
 }
 
@@ -484,145 +488,122 @@ void TranscendEditor::rebuildPointPanel()
 {
     auto& s = proc.apvts;
     const int engine = (int) s.getRawParameterValue (pid::engine)->load();
-    const int nb = (int) s.getRawParameterValue (pid::numBands)->load();
     shownEngine = engine;
-    shownBands = nb;
-    selBand = jlimit (0, nb - 1, selBand);
-    display.selectedBand = selBand;
+    const bool isSpec = engine == pid::spectral;
+    display.selectedNode = selected();
 
-    for (auto& k : pointKnobs) k.unbind();
+    for (auto& k : rowA) k.unbind();
+    for (auto& k : rowB) k.unbind();
 
-    const bool isNodes = engine == pid::nodes, isBands = engine == pid::multiband, isSpec = engine == pid::spectral;
-    const bool isRange = rangeSelected(), nodeLike = isNodes || (isSpec && ! isRange);
-    const int selPoint = isBands ? selBand : (isSpec ? selSpec : selNode);
-    display.selectedNode = isSpec ? selSpec : selNode;
     for (int i = 0; i < pointBtns.size(); ++i)
-    {
-        auto* b = pointBtns[i];
-        b->setVisible (! isBands || i < nb);
-        b->setToggleState (i == selPoint, dontSendNotification);
-    }
-    rangeBtn.setVisible (isSpec);
-    rangeBtn.setToggleState (isRange, dontSendNotification);
-    activeBtn.setVisible (! isBands);
-    linkBtn.setVisible (! isRange);
-    bandCount.setVisible (isBands);
-    bandCountLabel.setVisible (isBands);
+        pointBtns[i]->setToggleState (i == selected(), dontSendNotification);
+    osBox.setVisible (! isSpec);
     resBox.setVisible (isSpec);
-    resLabel.setVisible (isSpec);
-    spectralHint.setVisible (isRange);
+    detLabel.setVisible (isSpec);
+    detSel.setVisible (isSpec);
+    pointTitle.setText (isSpec ? "SPECTRAL" : "NODE", dontSendNotification);
 
-    // amount: one knob, bound to Cut or Boost depending on the mode
-    const auto modeId = isRange ? pid::mode : pointParam ("mode");
-    shownMode = (int) s.getRawParameterValue (modeId)->load();
-    const bool boost = shownMode == (int) tr::Mode::Boost;
-    const auto amountId = isRange ? (boost ? pid::boost : pid::cut) : pointParam (boost ? "boost" : "cut");
-    modeSel.bind (s, modeId);
-    pointKnobs[2].bind (s, amountId, boost ? "Boost" : "Cut", boost ? "boost" : "cut");
-    pointKnobs[2].slider.setTooltip (boost ? "How much transients are emphasised" : "How much transients are attenuated");
+    attackMode.bind (s, pointParam ("aMode"));
+    sustainMode.bind (s, pointParam ("sMode"));
+    if (isSpec) detSel.bind (s, pointParam ("det")); else detSel.unbind();
 
-    pointTitle.setText (isNodes ? "NODE" : (isBands ? "BAND" : "SPECTRAL"), dontSendNotification);
-    if (nodeLike)
+    shownA = (int) s.getRawParameterValue (pointParam ("aMode"))->load();
+    shownS = (int) s.getRawParameterValue (pointParam ("sMode"))->load();
+    auto accent = [] (int mode) { return mode == (int) tr::Mode::Boost ? "boost" : "cut"; };
+
+    rowA[0].bind (s, pointParam ("freq"), "Frequency");
+    rowA[1].bind (s, pointParam ("q"), "Q / Width");
+    rowA[2].bind (s, pointParam ("aGain"), "Attack", accent (shownA), gainSnap);
+    rowA[3].bind (s, pointParam ("sGain"), "Sustain", accent (shownS), gainSnap);
+    rowA[0].slider.setTooltip ("Type an exact value: e.g. 2500, 2.5k, 2.5 kHz");
+    rowA[1].slider.setTooltip (isSpec ? "Width of the region this node shapes" : "Width of the bell");
+    rowA[2].slider.setTooltip ("How much the transient is cut or boosted (0 = untouched)");
+    rowA[3].slider.setTooltip ("How much the body after the transient is cut or boosted (0 = untouched). Steady sounds are never touched.");
+    if (isSpec)
     {
-        pointKnobs[0].bind (s, pointParam ("freq"), "Frequency");
-        pointKnobs[1].bind (s, pointParam ("q"), "Q / Width");
-        pointKnobs[0].slider.setTooltip ("Type an exact value: e.g. 2500, 2.5k, 2.5 kHz");
-        pointKnobs[1].slider.setTooltip (isSpec ? "Width of the region this node shapes" : "Width of the bell");
-    }
-    else if (isBands)
-    {
-        if (selBand > 0) pointKnobs[0].bind (s, pid::xover (selBand - 1), "Low Edge");
-        if (selBand < nb - 1) pointKnobs[1].bind (s, pid::xover (selBand), "High Edge");
-    }
-    else
-    {
-        pointKnobs[0].bind (s, pid::specLow, "Low Limit");
-        pointKnobs[1].bind (s, pid::specHigh, "High Limit");
+        rowA[4].bind (s, pointParam ("focus"), "Focus");
+        rowA[4].slider.setTooltip ("0 %: every frequency bin in the node decides for itself (most detailed). "
+                                   "100 %: the whole node reacts as one (cleanest, punchiest).");
     }
 
-    // speed / sensitivity: the node's or band's own values, or the global ones (read-only) while linked
-    shownLink = -1;
-    if (! isRange)
+    // timing and threshold: the node's own values, or the global ones (read-only) while linked
+    const bool linked = s.getRawParameterValue (pointParam ("link"))->load() > 0.5f;
+    shownLink = linked ? 1 : 0;
+    rowB[0].bind (s, linked ? pid::attack : pointParam ("att"), "Attack Time");
+    rowB[1].bind (s, linked ? pid::release : pointParam ("rel"), "Release");
+    rowB[2].bind (s, linked ? pid::thresh : pointParam ("thr"), "Threshold");
+    rowB[3].bind (s, linked ? pid::adapt : pointParam ("adapt"), "Adapt", "cut", adaptSnap);
+    for (auto& k : rowB)
     {
-        const bool linked = s.getRawParameterValue (pointParam ("link"))->load() > 0.5f;
-        shownLink = linked ? 1 : 0;
-        pointKnobs[3].bind (s, linked ? pid::speed : pointParam ("speed"), "Speed");
-        pointKnobs[4].bind (s, linked ? pid::sens : pointParam ("sens"), "Sensitivity");
-        for (auto* k : { &pointKnobs[3], &pointKnobs[4] })
-        {
-            k->setEnabled (! linked);
-            k->setAlpha (linked ? 0.45f : 1.0f);
-        }
-        const String who = isBands ? "band" : "node";
-        pointKnobs[3].slider.setTooltip ("How long this " + who + " treats each transient");
-        pointKnobs[4].slider.setTooltip ("How readily this " + who + " detects onsets");
-        linkBtn.setToggleState (linked, dontSendNotification);
-        linkBtn.setTooltip (linked ? "On: this " + who + " follows the global Speed and Sensitivity. Click to give it its own."
-                                   : "Off: this " + who + " uses its own Speed and Sensitivity. Click to follow the global values again.");
+        k.setEnabled (! linked);
+        k.setAlpha (linked ? 0.45f : 1.0f);
     }
+    rowB[0].slider.setTooltip ("How fast this node's gain reacts");
+    rowB[1].slider.setTooltip ("How fast this node's gain recovers");
+    rowB[2].slider.setTooltip ("How far above its own body a sound must rise to count as a transient (also: drag the line in the strip above)");
+    rowB[3].slider.setTooltip ("Raises the threshold in dense passages. 0 = the threshold is exactly the line you set.");
+    linkBtn.setToggleState (linked, dontSendNotification);
+    linkBtn.setTooltip (linked ? "On: this node follows the global attack, release, threshold and adapt. Click to give it its own."
+                               : "Off: this node uses its own attack, release, threshold and adapt. Click to follow the global values again.");
+    updateDetectionView();
     resized();
+}
+
+void TranscendEditor::updateDetectionView()
+{
+    auto& s = proc.apvts;
+    const bool linked = s.getRawParameterValue (pointParam ("link"))->load() > 0.5f;
+    const bool isSpec = shownEngine == pid::spectral;
+    detection.node = selected();
+    detection.placed = s.getRawParameterValue (pointParam ("on"))->load() > 0.5f;
+    detection.linked = linked;
+    detection.thresholdId = linked ? pid::thresh : pointParam ("thr");
+    detection.boostColour = s.getRawParameterValue (pointParam ("aMode"))->load() > 0.5f;
+    String det = "LEVEL";
+    if (isSpec)
+        det = s.getRawParameterValue (pointParam ("det"))->load() > 0.5f ? "FLUX" : "LEVEL";
+    const bool on = s.getRawParameterValue (pointParam ("active"))->load() > 0.5f;
+    detection.caption = "NODE " + String (selected() + 1) + "  DETECTION (" + det + ")" + (on ? "" : "  BYPASSED")
+                      + "    rise above the body, dB";
 }
 
 void TranscendEditor::timerCallback()
 {
     auto& s = proc.apvts;
     const int engine = (int) s.getRawParameterValue (pid::engine)->load();
-    const int nb = (int) s.getRawParameterValue (pid::numBands)->load();
 
-    // rebuild when anything the panel layout depends on changed (also after undo / redo / automation)
-    bool rebuild = engine != shownEngine || nb != shownBands;
+    // rebuild when anything the panel depends on changed (also after undo / redo / automation)
+    bool rebuild = engine != shownEngine;
     if (! rebuild)
-    {
-        const auto modeId = rangeSelected() ? pid::mode : pointParam ("mode");
-        rebuild = (int) s.getRawParameterValue (modeId)->load() != shownMode;
-        if (! rangeSelected())
-            rebuild = rebuild || (s.getRawParameterValue (pointParam ("link"))->load() > 0.5f ? 1 : 0) != shownLink;
-    }
+        rebuild = (int) s.getRawParameterValue (pointParam ("aMode"))->load() != shownA
+               || (int) s.getRawParameterValue (pointParam ("sMode"))->load() != shownS
+               || (s.getRawParameterValue (pointParam ("link"))->load() > 0.5f ? 1 : 0) != shownLink;
     if (rebuild)
         rebuildPointPanel();
 
     // node buttons: bright = active, dim = bypassed, faint = not placed; filled = selected
     const auto& sk = lnf.skin();
     const auto lit = sk.button.getPerceivedBrightness() < 0.5f ? sk.lcdText : sk.cut;
-    const bool nodeEngine = engine != pid::multiband;
     for (int i = 0; i < pointBtns.size(); ++i)
     {
-        Colour c = sk.buttonText;
-        if (nodeEngine)
-        {
-            auto id = [&] (const char* p) { return engine == pid::spectral ? pid::snode (i, p) : pid::node (i, p); };
-            const bool placed = s.getRawParameterValue (id ("on"))->load() > 0.5f;
-            const bool on = s.getRawParameterValue (id ("active"))->load() > 0.5f;
-            c = ! placed ? sk.buttonText.withAlpha (0.3f) : (on ? lit : lit.withAlpha (0.4f));
-        }
-        pointBtns[i]->setColour (TextButton::textColourOffId, c);
+        auto id = [&] (const char* p) { return engine == pid::spectral ? pid::snode (i, p) : pid::node (i, p); };
+        const bool placed = s.getRawParameterValue (id ("on"))->load() > 0.5f;
+        const bool on = s.getRawParameterValue (id ("active"))->load() > 0.5f;
+        pointBtns[i]->setColour (TextButton::textColourOffId, ! placed ? sk.buttonText.withAlpha (0.3f) : (on ? lit : lit.withAlpha (0.4f)));
     }
-    if (engine == pid::spectral)
-        rangeBtn.setColour (TextButton::textColourOffId, s.getRawParameterValue (pid::specOn)->load() > 0.5f ? lit : lit.withAlpha (0.4f));
 
-    // the ACTIVE button: bypass / activate the selected node (or the range); ADD for an unplaced node
-    if (nodeEngine)
+    // the ACTIVE button: bypass / activate the selected node; ADD for an unplaced node
     {
-        bool on;
-        if (rangeSelected())
-        {
-            on = s.getRawParameterValue (pid::specOn)->load() > 0.5f;
-            activeBtn.setButtonText ("ACTIVE");
-            activeBtn.setTooltip (on ? "Range on. Click to bypass it (nodes only)" : "Range bypassed. Click to activate it");
-        }
-        else
-        {
-            const bool placed = s.getRawParameterValue (pointParam ("on"))->load() > 0.5f;
-            on = placed && s.getRawParameterValue (pointParam ("active"))->load() > 0.5f;
-            activeBtn.setButtonText (placed ? "ACTIVE" : "ADD");
-            activeBtn.setTooltip (! placed ? "Place this node" : (on ? "Node active. Click to bypass it (keeps its settings)" : "Node bypassed. Click to activate it"));
-        }
+        const bool placed = s.getRawParameterValue (pointParam ("on"))->load() > 0.5f;
+        const bool on = placed && s.getRawParameterValue (pointParam ("active"))->load() > 0.5f;
+        activeBtn.setButtonText (placed ? "ACTIVE" : "ADD");
+        activeBtn.setTooltip (! placed ? "Place this node" : (on ? "Node active. Click to bypass it (keeps its settings)" : "Node bypassed. Click to activate it"));
         activeBtn.setToggleState (on, dontSendNotification);
     }
 
     // display selection may change from the display itself
-    if (engine == pid::nodes && display.selectedNode != selNode) selectNode (display.selectedNode);
-    if (engine == pid::spectral && display.selectedNode != selSpec) selectNode (display.selectedNode);
+    if (display.selectedNode != selected()) selectNode (display.selectedNode);
+    updateDetectionView();
 
     // a session or preset recalled with a different skin
     const auto savedSkin = s.state.getProperty (skinProperty).toString();
@@ -636,7 +617,6 @@ void TranscendEditor::timerCallback()
     redoBtn.setTooltip (u.canRedo() ? "Redo " + u.redoName() + "  (" + cmdKey + "+Shift+Z)" : "Nothing to redo");
 
     scBtn.setAlpha (proc.sidechainConnected.load() ? 1.0f : 0.55f);
-    osBox.setEnabled (engine != pid::spectral);
-    dynKnobs[2].setEnabled (engine != pid::spectral);
-    dynKnobs[2].setAlpha (engine != pid::spectral ? 1.0f : 0.4f);
+    globalB[0].setEnabled (engine != pid::spectral);
+    globalB[0].setAlpha (engine != pid::spectral ? 1.0f : 0.4f);
 }
