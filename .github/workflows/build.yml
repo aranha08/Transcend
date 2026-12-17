@@ -21,25 +21,14 @@ jobs:
           - name: macOS
             os: macos-15-intel  # universal (arm64 + x86_64) build; Intel runners have more capacity
             exe: build/TranscendTests_artefacts/Release/TranscendTests
-          - name: Linux
-            os: ubuntu-24.04
-            exe: build/TranscendTests_artefacts/Release/TranscendTests
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Linux dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libasound2-dev libx11-dev libxrandr-dev libxinerama-dev \
-            libxcursor-dev libfreetype-dev libfontconfig1-dev libgl1-mesa-dev ninja-build
-
+      # VST3 only (plus the test suite, which must pass before anything is packaged)
       - name: Configure
         shell: bash
-        run: |
-          if [ "$RUNNER_OS" == "Linux" ]; then GEN="-G Ninja"; else GEN=""; fi
-          cmake -S . -B build $GEN -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DTRANSCEND_AU=OFF -DTRANSCEND_STANDALONE=OFF
 
       - name: Build
         run: cmake --build build --config Release --parallel 4
@@ -54,22 +43,16 @@ jobs:
           mkdir -p dist
           A=build/Transcend_artefacts/Release
           cp -R "$A/VST3/Transcend.vst3" dist/
-          if [ -d "$A/AU/Transcend.component" ]; then cp -R "$A/AU/Transcend.component" dist/; fi
-          if [ -d "$A/VST" ]; then cp -R "$A/VST/." dist/; fi
           cp README.md dist/
           if [ "$RUNNER_OS" == "macOS" ]; then
-            # Ad-hoc sign each bundle (no Apple developer ID needed), check the signature, and
-            # wrap the bundles with ditto: GitHub's artifact zip drops file permissions, which
-            # breaks macOS bundles ("is damaged"). The inner zip keeps them intact.
+            # Ad-hoc sign the bundle (no Apple developer ID needed), check the signature, and
+            # wrap it with ditto: GitHub's artifact zip drops file permissions, which breaks
+            # macOS bundles ("is damaged"). The inner zip keeps it intact.
             cd dist
-            for b in Transcend.vst3 Transcend.component; do
-              [ -d "$b" ] || continue
-              codesign --force --deep --sign - "$b"
-              codesign --verify --deep --strict --verbose=2 "$b"
-            done
+            codesign --force --deep --sign - Transcend.vst3
+            codesign --verify --deep --strict --verbose=2 Transcend.vst3
             ditto -c -k --keepParent Transcend.vst3 Transcend-VST3-macOS.zip
-            if [ -d Transcend.component ]; then ditto -c -k --keepParent Transcend.component Transcend-AU-macOS.zip; fi
-            rm -rf Transcend.vst3 Transcend.component
+            rm -rf Transcend.vst3
           fi
 
       - uses: actions/upload-artifact@v4

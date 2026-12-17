@@ -1,6 +1,6 @@
 # Transcend — adaptive transient processor
 
-Transcend finds transients at the frequencies you choose and boosts or cuts them, leaving everything else untouched. It is a VST3 plugin (plus AU on macOS and a standalone app) built with JUCE 8.
+Transcend finds transients at the frequencies you choose and boosts or cuts them, leaving everything else untouched. It is a VST3 plugin for macOS and Windows, built with JUCE 8 (local builds can also make an AU and a standalone app).
 
 ![Spectral engine](docs/gui_spectral.png)
 
@@ -153,7 +153,7 @@ Pick a skin from the menu in the header: **Midnight**, **Daylight**, **Ocean**, 
 
 ## Building
 
-The easiest route is GitHub Actions: push to `main`, and `.github/workflows/build.yml` builds Windows, macOS (universal, VST3 + AU) and Linux, runs the tests, and uploads the plugins as artifacts. Pushing a tag such as `v1.0.0` also attaches zips to a GitHub Release.
+The easiest route is GitHub Actions: push to `main` (or start the workflow by hand), and `.github/workflows/build.yml` builds the VST3 for Windows and macOS (universal: Apple Silicon + Intel), runs the tests, and uploads the plugins as artifacts. Pushing a tag such as `v1.0.0` also attaches zips to a GitHub Release.
 
 To build locally you need CMake ≥ 3.22 and a C++20 compiler. JUCE 8.0.4 is downloaded automatically.
 
@@ -185,7 +185,7 @@ Options:
 
 - `-DJUCE_PATH=/path/to/JUCE` uses a local JUCE checkout.
 - `-DTRANSCEND_JCC_MITIGATION=OFF` turns off branch alignment for the Intel "JCC erratum". It is on by default for x86 Windows/Linux builds: on affected Intel CPUs (Skylake family, 2015–2020) it keeps the oversampled engines from running up to ~50% slower depending on code layout. macOS universal builds skip it; Apple Silicon isn't affected.
-- `-DTRANSCEND_STANDALONE=OFF` skips the standalone app.
+- `-DTRANSCEND_STANDALONE=OFF` skips the standalone app; `-DTRANSCEND_AU=OFF` skips the Audio Unit on macOS (the CI builds use both).
 - `-DTRANSCEND_SNAPSHOT=ON` builds a dev tool that renders the GUI to PNG.
 
 ### VST2
@@ -200,10 +200,10 @@ Without a license, don't distribute VST2 builds.
 
 ### macOS note
 
-CI builds are signed ad-hoc, not with an Apple Developer ID, so macOS blocks a downloaded copy and may call it "damaged". The macOS artifact holds `Transcend-VST3-macOS.zip` and `Transcend-AU-macOS.zip`. Unzip them by double-clicking, copy the plugins to `~/Library/Audio/Plug-Ins/VST3` and `~/Library/Audio/Plug-Ins/Components`, then remove the quarantine flag:
+CI builds are signed ad-hoc, not with an Apple Developer ID, so macOS blocks a downloaded copy and may call it "damaged". The macOS artifact holds `Transcend-VST3-macOS.zip`. Unzip it by double-clicking, copy `Transcend.vst3` to `~/Library/Audio/Plug-Ins/VST3`, then remove the quarantine flag:
 
 ```bash
-xattr -cr ~/Library/Audio/Plug-Ins/VST3/Transcend.vst3 ~/Library/Audio/Plug-Ins/Components/Transcend.component
+xattr -cr ~/Library/Audio/Plug-Ins/VST3/Transcend.vst3
 ```
 
 If a host still reports the plugin as damaged, re-sign it locally:
