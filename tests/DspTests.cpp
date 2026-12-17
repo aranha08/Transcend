@@ -18,10 +18,29 @@ constexpr double fs = 48000.0;
 using Buf = std::vector<std::vector<float>>;
 using ProcFn = std::function<void (float* const*, const float* const*, int, int)>;
 
+/**
+    Gaussian noise that is bit-identical on every platform. std::mt19937's output is fixed by
+    the C++ standard, but std::normal_distribution's algorithm is not (libstdc++, MSVC and libc++
+    differ), so the tests would hear different "drums" on Linux, Windows and macOS.
+*/
+struct PortableGauss
+{
+    std::mt19937 rng;
+    float sd;
+    PortableGauss (unsigned seed, float stddev) : rng (seed), sd (stddev) {}
+    float operator() (std::mt19937&) { return (*this)(); }
+    float operator()()
+    {
+        // Box-Muller on raw 32-bit outputs
+        const double u1 = ((double) rng() + 1.0) / 4294967297.0, u2 = (double) rng() / 4294967296.0;
+        return (float) (std::sqrt (-2.0 * std::log (u1)) * std::cos (2.0 * 3.14159265358979323846 * u2)) * sd;
+    }
+};
+
 static Buf makeNoise (int n, unsigned seed = 1)
 {
     std::mt19937 rng (seed);
-    std::normal_distribution<float> d (0.0f, 0.1f);
+    PortableGauss d (seed, 0.1f);
     Buf b (2, std::vector<float> ((size_t) n));
     for (auto& c : b) for (auto& x : c) x = d (rng);
     return b;
@@ -31,7 +50,7 @@ static Buf makeNoise (int n, unsigned seed = 1)
 static Buf makeDrums (int n)
 {
     std::mt19937 rng (7);
-    std::normal_distribution<float> d (0.0f, 1.0f);
+    PortableGauss d (7, 1.0f);
     Buf b (2, std::vector<float> ((size_t) n));
     for (int i = 0; i < n; ++i)
     {
@@ -353,7 +372,16 @@ int main (int argc, char** argv)
         eng.setNode (0, node (3000.0f, 0.7f, -12.0f, 0.0f, dyn));
         auto out = runEngine (eng, in);
         double p1, r1; measure (out, 48, p1, r1);
-        CHECK (db (p1 / p0) < -2.0, "node @3 kHz, attack -12 dB: hit peak change %.1f dB", db (p1 / p0));
+        // the hits' first 5 ms, inside the node's band (a broadband noise peak is too random to judge by)
+        auto hitStarts = [&] (const Buf& b, int lat)
+        {
+            std::vector<float> x;
+            for (int h = 24000; h + 12000 < n - lat; h += 12000)
+                for (int i = 0; i < 240; ++i) x.push_back (b[0][(size_t) (h + i + lat)]);
+            return x;
+        };
+        const double hitChange = tenLog (bandEnergy (hitStarts (out, 48), 3000.0f, 1.0f) / bandEnergy (hitStarts (in, 0), 3000.0f, 1.0f));
+        CHECK (hitChange < -6.0, "node @3 kHz, attack -12 dB: hits (first 5 ms) at 3 kHz change %.1f dB", hitChange);
         CHECK (std::abs (db (r1 / r0)) < 0.5, "node @3 kHz, attack -12 dB: pad (220/330 Hz) change %.2f dB", db (r1 / r0));
         const double at = removedAt (in, out, 48, 3000.0f), far = removedAt (in, out, 48, 300.0f);
         CHECK (tenLog (at) - tenLog (far) > 13.0, "precision: change at 3 kHz %.1f dB vs 300 Hz %.1f dB", tenLog (at), tenLog (far));
