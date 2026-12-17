@@ -19,7 +19,7 @@ jobs:
             os: windows-latest
             exe: build/TranscendTests_artefacts/Release/TranscendTests.exe
           - name: macOS
-            os: macos-latest
+            os: macos-15-intel  # universal (arm64 + x86_64) build; Intel runners have more capacity
             exe: build/TranscendTests_artefacts/Release/TranscendTests
           - name: Linux
             os: ubuntu-24.04
