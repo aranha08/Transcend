@@ -57,6 +57,14 @@ private:
         editor->setSize (1180, 820);
     }
 
+    static Display* findDisplay (Component* c)
+    {
+        if (auto* d = dynamic_cast<Display*> (c)) return d;
+        for (auto* child : c->getChildren())
+            if (auto* d = findDisplay (child)) return d;
+        return nullptr;
+    }
+
     void timerCallback() override
     {
         // 10 ms of audio per tick: pad + kick + hat pattern
@@ -87,6 +95,24 @@ private:
             os.setPosition (0);
             os.truncate();
             PNGImageFormat().writeImageToStream (img, os);
+
+            if (shots == 1) // Spectral: also show a node's details with the mouse resting on node 2
+                if (auto* d = findDisplay (editor.get()))
+                {
+                    // node 2: 6 kHz, -10 dB (the display's own mapping: log frequency, +-24 dB over 88 % of the height)
+                    const auto plot = d->getLocalBounds().toFloat().reduced (1.0f).withTrimmedBottom (18.0f).withTrimmedRight (34.0f);
+                    const Point<float> pos (plot.getX() + plot.getWidth() * std::log (6000.0f / 20.0f) / std::log (1000.0f),
+                                            plot.getCentreY() + 10.0f / 24.0f * plot.getHeight() * 0.44f);
+                    d->mouseMove (MouseEvent (Desktop::getInstance().getMainMouseSource(), pos, {}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                              d, d, Time::getCurrentTime(), pos, Time::getCurrentTime(), 0, false));
+                    auto hover = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);
+                    FileOutputStream hs (outDir.getChildFile ("gui_hover.png"));
+                    hs.setPosition (0);
+                    hs.truncate();
+                    PNGImageFormat().writeImageToStream (hover, hs);
+                    d->mouseExit (MouseEvent (Desktop::getInstance().getMainMouseSource(), {}, {}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                              d, d, Time::getCurrentTime(), {}, Time::getCurrentTime(), 0, false));
+                }
 
             ++shots;
             if (shots == 1)

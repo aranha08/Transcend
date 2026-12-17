@@ -208,7 +208,10 @@ String Display::nid (int i, const char* p) const
 
 bool Display::labelShown (int i) const
 {
-    return i >= 0 && placed (i) && (i == selectedNode || i == hoverNode || (drag == Drag::node && dragIndex == i));
+    // details for the selected node (they move when another node is selected), and for a node
+    // while the mouse is on it (or on its label) or while it is dragged. Every node's region and
+    // live processing stay drawn either way.
+    return i >= 0 && placed (i) && (i == selectedNode || i == labelNode || (drag == Drag::node && dragIndex == i));
 }
 
 Rectangle<float> Display::labelBox (int i) const
@@ -463,7 +466,7 @@ void Display::paintThresholds (Graphics& g)
         g.drawLine (span.getStart(), y - 4.0f, span.getStart(), y + 4.0f, 1.5f);
         g.drawLine (span.getEnd(), y - 4.0f, span.getEnd(), y + 4.0f, 1.5f);
 
-        if (sel || hot)
+        if (sel || hot) // the selected node's bar, or a bar while hovered or dragged
         {
             const bool linked = pv (nid (i, "link")) > 0.5f;
             const String t = "THR " + fmt::db (thr) + (linked ? " (GLOBAL)" : "");
@@ -534,6 +537,9 @@ void Display::mouseMove (const MouseEvent& e)
     juce::ignoreUnused (engine);
     hoverPos = e.position;
     hoverNode = hasNodes ? hitNode (e.position) : -1;
+    // keep a node's label open while the mouse moves from the node onto it (to reach the power icon)
+    if (hoverNode >= 0) labelNode = hoverNode;
+    else if (! (labelNode >= 0 && placed (labelNode) && labelBox (labelNode).expanded (4.0f).contains (e.position))) labelNode = -1;
     hoverThr = hoverNode < 0 ? hitThreshold (e.position) : -1;
     bool overPower = false;
     if (hasNodes)
@@ -545,7 +551,7 @@ void Display::mouseMove (const MouseEvent& e)
                                      : MouseCursor::NormalCursor);
 }
 
-void Display::mouseExit (const MouseEvent&) { hoverNode = hoverThr = -1; hoverPos = {}; }
+void Display::mouseExit (const MouseEvent&) { hoverNode = hoverThr = labelNode = -1; hoverPos = {}; }
 
 void Display::mouseDown (const MouseEvent& e)
 {
@@ -556,7 +562,7 @@ void Display::mouseDown (const MouseEvent& e)
     juce::ignoreUnused (engine);
     {
         // the power icon on a node's label
-        for (int i : { selectedNode, hoverNode })
+        for (int i : { selectedNode, labelNode, hoverNode })
             if (labelShown (i) && powerRect (i).contains (e.position))
             {
                 toggleActive (i);

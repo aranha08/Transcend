@@ -91,6 +91,7 @@ private:
     enum class Drag { none, node, threshold };
     Drag drag = Drag::none;
     int dragIndex = -1, hoverNode = -1, hoverThr = -1;
+    int labelNode = -1; // a node whose details show because the mouse is on it (or on its label)
     float dragStartDb = 0.0f, dragStartY = 0.0f;
     std::array<float, pid::numNodes> bodyDisp {}; // the body level of each node's region, display dB
     juce::String dragParam;
