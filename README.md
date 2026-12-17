@@ -121,6 +121,12 @@ Pick a skin from the menu in the header: **Midnight**, **Daylight**, **Ocean**, 
 - **Clean switching.** Turning on a node at +24 dB during a steady tone deviates less than −130 dB, with no burst. A bypassed node is bit-identical to no node.
 - **Latency is exact** for every engine and oversampling factor. With Mix at 0 % the output equals the dry signal sample for sample, and Delta with neutral nodes is silent.
 - **Custom oversampler.** Linear-phase halfband FIR stages, flat to 20 kHz within 0.003 dB at 44.1 kHz.
+- **Robustness** (what a host can throw at the plugin):
+  - Every sample rate from 44.1 to 192 kHz, and host blocks of 1, 37, 512 and 2048 samples: finite and bounded. With nodes at 0 dB, the output is the input delayed by exactly the reported latency at every rate.
+  - Mono; extreme settings (Q 0.2 / 18, 20 Hz / 20 kHz, ±24 dB, threshold −24 dB, FFT 256 / 4096, 8× oversampling).
+  - Automation while playing (frequency sweeps, Q jumps, gain ramps) doesn't click.
+  - A NaN or infinite input sample is replaced by silence, so the plugin recovers fully: 1.5 s later its output matches a clean run exactly.
+  - A slow fade through the −70 dBFS gate doesn't make the gain chatter. Digital silence stays digital silence.
 - **Linking, undo / redo, and conversion of 1.0 sessions.**
 - **CPU** (stereo, 48 kHz, one core, generic x86-64 build):
 

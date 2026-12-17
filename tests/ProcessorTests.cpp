@@ -3,6 +3,7 @@
 
 #include <cstdio>
 #include <functional>
+#include <limits>
 
 /** Profiling helper: run one CPU benchmark case only (engine, oversampling index), see DspTests main(). */
 void runBenchOnly (int engine, int os)
@@ -391,6 +392,228 @@ int runProcessorTests()
         freq->setValueNotifyingHost (freq->convertTo0to1 (5000.0f));
         p.undo.undo();
         check (std::abs (val (q) - 4.0f) < 0.01f, "automation is not recorded: undo skips it and reverts the last UI edit");
+    }
+
+    // ---- robustness: what a host can throw at the plugin
+    std::printf ("Robustness\n");
+    {
+        struct Run { double peak = 0, maxStep = 0; bool finite = true; int latency = 0; };
+        // renders `seconds` of drums + tones through a processor set up by `setup`, in host blocks of
+        // `hostBlock` samples (prepared for `prepBlock`); `perBlock` may change parameters while playing
+        auto runIt = [&] (double rate, int channels, int prepBlock, int hostBlock, double seconds,
+                          std::function<void (TranscendProcessor&)> setup,
+                          std::function<void (TranscendProcessor&, int, AudioBuffer<float>&)> perBlock,
+                          AudioBuffer<float>* keepIn = nullptr, AudioBuffer<float>* keepOut = nullptr)
+        {
+            auto pp = std::make_unique<TranscendProcessor>();
+            auto& p = *pp;
+            setup (p);
+            p.setPlayConfigDetails (channels, channels, rate, prepBlock);
+            p.prepareToPlay (rate, prepBlock);
+            const int n = (int) (seconds * rate);
+            AudioBuffer<float> in (channels, n), out (channels, n);
+            Random r (3);
+            for (int i = 0; i < n; ++i)
+            {
+                const double t = i / rate;
+                const int k = i % (int) (rate / 4);
+                const float hit = k < (int) (rate * 0.05) ? 0.6f * (r.nextFloat() - 0.5f) * std::exp (-(float) k / (float) (rate * 0.008)) : 0.0f;
+                const float v = hit + 0.1f * (float) std::sin (2 * 3.14159265358979 * 220.0 * t) + 0.05f * (float) std::sin (2 * 3.14159265358979 * 5100.0 * t);
+                for (int c = 0; c < channels; ++c) in.setSample (c, i, v);
+            }
+            out.makeCopyOf (in);
+            MidiBuffer m;
+            int b = 0;
+            for (int s0 = 0; s0 < n; s0 += hostBlock, ++b)
+            {
+                const int len = std::min (hostBlock, n - s0);
+                AudioBuffer<float> sub (out.getArrayOfWritePointers(), channels, s0, len);
+                perBlock (p, b, sub);
+                p.processBlock (sub, m);
+            }
+            Run res;
+            res.latency = p.getLatencySamples();
+            for (int c = 0; c < channels; ++c)
+                for (int i = 0; i < n; ++i)
+                {
+                    const float y = out.getSample (c, i);
+                    if (! std::isfinite (y)) { res.finite = false; continue; }
+                    res.peak = std::max (res.peak, (double) std::abs (y));
+                    if (i > 0) res.maxStep = std::max (res.maxStep, (double) std::abs (y - out.getSample (c, i - 1)));
+                }
+            if (keepIn) keepIn->makeCopyOf (in);
+            if (keepOut) keepOut->makeCopyOf (out);
+            return res;
+        };
+        auto none = [] (TranscendProcessor&, int, AudioBuffer<float>&) {};
+        auto twoNodes = [&] (int engine)
+        {
+            return [&, engine] (TranscendProcessor& p)
+            {
+                set (p, pid::engine, (float) engine);
+                auto id = [engine] (int i, const char* n) { return engine == pid::spectral ? pid::snode (i, n) : pid::node (i, n); };
+                set (p, id (0, "on"), 1.0f); set (p, id (0, "freq"), 200.0f); set (p, id (0, "gain"), 12.0f);
+                set (p, id (1, "on"), 1.0f); set (p, id (1, "freq"), 5000.0f); set (p, id (1, "gain"), -12.0f);
+            };
+        };
+        const double inPeak = 0.6 * 0.5 + 0.15; // hits + tones
+
+        // sample rates x host block sizes (incl. 1 sample, odd sizes, and blocks larger than prepared)
+        for (int engine : { (int) pid::spectral, (int) pid::nodes })
+        {
+            bool ok = true; String worst;
+            for (double rate : { 44100.0, 88200.0, 96000.0, 192000.0 })
+                for (int hb : { 1, 37, 512, 2048 })
+                {
+                    auto r = runIt (rate, 2, 512, hb, hb == 1 ? 0.25 : 1.0, twoNodes (engine), none);
+                    if (! r.finite || r.peak > inPeak * 4.1) { ok = false; worst << String (rate) << " Hz / " << hb << " smp; "; }
+                }
+            check (ok, String (engine == pid::spectral ? "Spectral" : "Nodes") + ": 44.1-192 kHz, host blocks 1 / 37 / 512 / 2048 smp: finite and bounded " + worst);
+        }
+
+        // zero-gain transparency at other sample rates (exact latency)
+        for (int engine : { (int) pid::spectral, (int) pid::nodes })
+            for (double rate : { 44100.0, 96000.0, 192000.0 })
+            {
+                AudioBuffer<float> in, out;
+                auto r = runIt (rate, 2, 512, 512, 1.0, [&] (TranscendProcessor& p)
+                {
+                    set (p, pid::engine, (float) engine); set (p, pid::oversampling, 0.0f);
+                    auto id = [engine] (int i, const char* n) { return engine == pid::spectral ? pid::snode (i, n) : pid::node (i, n); };
+                    for (int i = 0; i < pid::numNodes; ++i) set (p, id (i, "on"), 1.0f); // placed at 0 dB
+                }, none, &in, &out);
+                double err = 0;
+                for (int i = out.getNumSamples() / 2; i < out.getNumSamples(); ++i)
+                    err = std::max (err, (double) std::abs (out.getSample (0, i) - in.getSample (0, i - r.latency)));
+                check (20 * std::log10 (err + 1e-30) < -120.0, String (engine == pid::spectral ? "Spectral" : "Nodes") + " @ " + String ((int) rate)
+                       + " Hz, 8 nodes at 0 dB: output = input delayed by " + String (r.latency) + " smp (" + String (20 * std::log10 (err + 1e-30), 1) + " dB)");
+            }
+
+        // mono
+        for (int engine : { (int) pid::spectral, (int) pid::nodes })
+        {
+            auto r = runIt (48000.0, 1, 512, 512, 1.0, twoNodes (engine), none);
+            check (r.finite && r.peak < inPeak * 4.1, String (engine == pid::spectral ? "Spectral" : "Nodes") + ", mono: finite and bounded");
+        }
+
+        // extreme settings
+        for (int engine : { (int) pid::spectral, (int) pid::nodes })
+        {
+            bool ok = true;
+            for (int variant = 0; variant < 4; ++variant)
+            {
+                auto r = runIt (48000.0, 2, 512, 512, 1.0, [&] (TranscendProcessor& p)
+                {
+                    set (p, pid::engine, (float) engine);
+                    set (p, pid::oversampling, variant == 3 ? 3.0f : 0.0f);
+                    set (p, pid::resolution, variant % 2 ? 4.0f : 0.0f);
+                    set (p, pid::attack, 0.05f); set (p, pid::release, variant < 2 ? 5.0f : 1000.0f); set (p, pid::thresh, -24.0f);
+                    auto id = [engine] (int i, const char* n) { return engine == pid::spectral ? pid::snode (i, n) : pid::node (i, n); };
+                    const float freqs[] = { 20.0f, 20000.0f, 1000.0f, 1000.0f, 60.0f, 8000.0f, 300.0f, 15000.0f };
+                    for (int i = 0; i < pid::numNodes; ++i)
+                    {
+                        set (p, id (i, "on"), 1.0f); set (p, id (i, "freq"), freqs[i]);
+                        set (p, id (i, "q"), i % 2 ? 18.0f : 0.2f); set (p, id (i, "gain"), i % 2 ? 24.0f : -24.0f);
+                    }
+                }, none);
+                ok = ok && r.finite && r.peak < 50.0;
+            }
+            check (ok, String (engine == pid::spectral ? "Spectral" : "Nodes") + ": extreme settings (Q 0.2 / 18, 20 Hz / 20 kHz, +-24 dB, threshold -24 dB, FFT 256 / 4096, 8x): finite");
+        }
+
+        // automation while playing must not click: a fast frequency sweep with Q jumps, and a gain ramp
+        for (int engine : { (int) pid::spectral, (int) pid::nodes })
+        {
+            auto id = [engine] (int i, const char* n) { return engine == pid::spectral ? pid::snode (i, n) : pid::node (i, n); };
+            const String what = engine == pid::spectral ? "Spectral" : "Nodes";
+            auto still = runIt (48000.0, 2, 512, 256, 2.0, twoNodes (engine), none);
+            auto sweep = runIt (48000.0, 2, 512, 256, 2.0, twoNodes (engine), [&] (TranscendProcessor& p, int b, AudioBuffer<float>&)
+            {
+                set (p, id (0, "freq"), 20.0f * std::pow (1000.0f, (float) (b % 200) / 200.0f)); // 10 octaves per second
+                set (p, id (1, "q"), (b / 8) % 2 ? 0.3f : 6.0f);                                // Q jumps 20x every 40 ms
+            });
+            auto ramp = runIt (48000.0, 2, 512, 256, 2.0, twoNodes (engine), [&] (TranscendProcessor& p, int b, AudioBuffer<float>&)
+            {
+                set (p, id (1, "gain"), -24.0f + 48.0f * (float) (b % 188) / 187.0f); // -24 to +24 dB per second
+            });
+            check (sweep.finite && sweep.maxStep < still.maxStep * 1.5 + 0.02,
+                   what + ": frequency sweep + Q jumps while playing: largest sample step " + String (sweep.maxStep, 3) + " (still: " + String (still.maxStep, 3) + ")");
+            check (ramp.finite && ramp.maxStep < still.maxStep * 2.5 + 0.02,
+                   what + ": gain ramp -24 to +24 dB while playing: largest sample step " + String (ramp.maxStep, 3) + " (still: " + String (still.maxStep, 3) + ")");
+        }
+
+        // NaN / Inf from the host: the plugin must recover (output finite again, nodes still working)
+        for (int engine : { (int) pid::spectral, (int) pid::nodes })
+        {
+            AudioBuffer<float> in, out, inRef, outRef;
+            auto clean = runIt (48000.0, 2, 512, 512, 3.0, twoNodes (engine), none, &inRef, &outRef);
+            auto r = runIt (48000.0, 2, 512, 512, 3.0, twoNodes (engine), [] (TranscendProcessor&, int b, AudioBuffer<float>& buf)
+            {
+                if (b == 20) { buf.setSample (0, 5, std::numeric_limits<float>::quiet_NaN()); buf.setSample (1, 9, std::numeric_limits<float>::infinity()); }
+            }, &in, &out);
+            bool finiteLate = true;
+            double diffLate = 0;
+            for (int i = out.getNumSamples() / 2; i < out.getNumSamples(); ++i)
+            {
+                finiteLate = finiteLate && std::isfinite (out.getSample (0, i)) && std::isfinite (out.getSample (1, i));
+                diffLate = std::max (diffLate, (double) std::abs (out.getSample (0, i) - outRef.getSample (0, i)));
+            }
+            check (finiteLate && 20 * std::log10 (diffLate + 1e-30) < -60.0, String (engine == pid::spectral ? "Spectral" : "Nodes")
+                   + ": recovers from a NaN / Inf input sample (1.5 s later: finite, matches a clean run within "
+                   + String (20 * std::log10 (diffLate + 1e-30), 1) + " dB)");
+        }
+
+        // a slow fade through the gate (-50 to -90 dBFS) with the threshold in the body: the gain must
+        // move smoothly, without chattering as the level crosses the gate
+        for (int engine : { (int) pid::spectral, (int) pid::nodes })
+        {
+            auto pp = std::make_unique<TranscendProcessor>();
+            set (*pp, pid::engine, (float) engine); set (*pp, pid::oversampling, 0.0f); set (*pp, pid::thresh, -24.0f);
+            auto id = [engine] (int i, const char* n) { return engine == pid::spectral ? pid::snode (i, n) : pid::node (i, n); };
+            set (*pp, id (0, "on"), 1.0f); set (*pp, id (0, "freq"), 1000.0f); set (*pp, id (0, "gain"), -12.0f);
+            pp->setPlayConfigDetails (2, 2, 48000.0, 512);
+            pp->prepareToPlay (48000.0, 512);
+            const int n = 48000 * 4;
+            AudioBuffer<float> b (2, n), in (2, n);
+            Random r (5);
+            for (int i = 0; i < n; ++i)
+            {
+                const float level = std::pow (10.0f, (-50.0f - 40.0f * (float) i / (float) n) / 20.0f);
+                const float v = level * (std::sin (2.0f * 3.14159265f * 1000.0f * (float) i / 48000.0f) + 0.3f * (r.nextFloat() - 0.5f));
+                in.setSample (0, i, v); in.setSample (1, i, v);
+            }
+            b.makeCopyOf (in);
+            MidiBuffer m;
+            for (int s = 0; s < n; s += 512) { AudioBuffer<float> sub (b.getArrayOfWritePointers(), 2, s, 512); pp->processBlock (sub, m); }
+            const int lat = pp->getLatencySamples();
+            // gain per 10 ms window (output / input level), and its largest jump between neighbouring windows
+            double worst = 0, prev = 0; bool first = true;
+            for (int w = 48000 / 2; w + 480 < n - lat; w += 480)
+            {
+                double eo = 0, ei = 0;
+                for (int i = w; i < w + 480; ++i) { eo += (double) b.getSample (0, i + lat) * b.getSample (0, i + lat); ei += (double) in.getSample (0, i) * in.getSample (0, i); }
+                const double gdb = 10.0 * std::log10 ((eo + 1e-30) / (ei + 1e-30));
+                if (! first) worst = std::max (worst, std::abs (gdb - prev));
+                prev = gdb; first = false;
+            }
+            check (worst < 2.0, String (engine == pid::spectral ? "Spectral" : "Nodes") + ": slow fade through the gate, threshold -24 dB: gain moves at most "
+                   + String (worst, 2) + " dB per 10 ms (no chatter)");
+        }
+
+        // silence stays silence
+        for (int engine : { (int) pid::spectral, (int) pid::nodes })
+        {
+            auto pp = std::make_unique<TranscendProcessor>();
+            twoNodes (engine) (*pp);
+            set (*pp, pid::thresh, -24.0f);
+            pp->setPlayConfigDetails (2, 2, 48000.0, 512);
+            pp->prepareToPlay (48000.0, 512);
+            AudioBuffer<float> b (2, 512);
+            MidiBuffer m;
+            double mx = 0;
+            for (int k = 0; k < 400; ++k) { b.clear(); pp->processBlock (b, m); mx = std::max (mx, (double) b.getMagnitude (0, 512)); }
+            check (mx == 0.0, String (engine == pid::spectral ? "Spectral" : "Nodes") + ": digital silence in = digital silence out, even with threshold -24 dB");
+        }
     }
 
     return failures;

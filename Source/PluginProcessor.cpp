@@ -158,6 +158,15 @@ void TranscendProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     for (int c = main.getNumChannels(); c < getTotalNumOutputChannels(); ++c)
         buffer.clear (c, 0, n);
 
+    // A NaN or infinite sample from the host (a crashed plugin earlier in the chain, a buggy
+    // host) would poison filter and detector states for good. Replace it with silence first.
+    for (int c = 0; c < buffer.getNumChannels(); ++c)
+    {
+        auto* d = buffer.getWritePointer (c);
+        for (int i = 0; i < n; ++i)
+            if (! std::isfinite (d[i])) d[i] = 0.0f;
+    }
+
     // large host blocks are split so oversampling buffers are never exceeded
     if (n > maxBlock)
     {
