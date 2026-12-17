@@ -246,6 +246,23 @@ int runProcessorTests()
         check (diffDb (linked, unlinkedIgnoresGlobal) < -200.0, what + "s unlinked ignore the global values");
     }
 
+    // ---- Adapt and Focus are hidden for now: saved values must not act unseen
+    if (! pid::adaptAndFocus)
+        for (int engine : { (int) pid::spectral, (int) pid::nodes })
+        {
+            auto id = [engine] (int i, const char* n) { return engine == pid::spectral ? pid::snode (i, n) : pid::node (i, n); };
+            auto plain = render (engine, [] (TranscendProcessor&) {});
+            auto withHidden = render (engine, [&] (TranscendProcessor& p)
+            {
+                set (p, pid::adapt, 100.0f);
+                set (p, id (0, "link"), 0.0f); set (p, id (0, "adapt"), 100.0f);
+                set (p, id (0, "att"), ranges::attackDefault); set (p, id (0, "rel"), ranges::releaseDefault); set (p, id (0, "thr"), ranges::threshDefault);
+                if (engine == pid::spectral) { set (p, id (0, "focus"), 100.0f); set (p, id (4, "focus"), 100.0f); }
+            });
+            check (diffDb (plain, withHidden) < -200.0, String (engine == pid::spectral ? "Spectral" : "Nodes")
+                   + ": hidden Adapt / Focus values are ignored (bit-exact)");
+        }
+
     // ---- bypassed (placed but not active) nodes are exactly like absent ones
     for (int engine : { (int) pid::nodes, (int) pid::spectral })
     {

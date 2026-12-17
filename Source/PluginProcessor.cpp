@@ -111,14 +111,15 @@ tr::NodeParams TranscendProcessor::nodeParams (const Cached::NodeSet& set, int i
     // a linked node follows the global attack / release, threshold and adapt
     p.dyn = v (set.link[k]) > 0.5f ? global
                                    : tr::Dynamics { v (set.att[k]), v (set.rel[k]), v (set.thr[k]), v (set.adapt[k]) * 0.01f };
+    if (! pid::adaptAndFocus) p.dyn.adapt = 0.0f;
     p.detector = v (set.det[k]) > 0.5f ? tr::DetectorType::Flux : tr::DetectorType::Level;
-    p.focus = v (set.focus[k]) * 0.01f;
+    p.focus = pid::adaptAndFocus ? v (set.focus[k]) * 0.01f : 0.0f;
     return p;
 }
 
 void TranscendProcessor::updateEngines (int engine, int osIndex)
 {
-    const tr::Dynamics global { v (prm.attack), v (prm.release), v (prm.thresh), v (prm.adapt) * 0.01f };
+    const tr::Dynamics global { v (prm.attack), v (prm.release), v (prm.thresh), pid::adaptAndFocus ? v (prm.adapt) * 0.01f : 0.0f };
     const int lookBase = (int) std::lround (v (prm.look) * 0.001 * rate);
 
     if (engine == pid::spectral)

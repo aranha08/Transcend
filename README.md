@@ -30,8 +30,7 @@ Double-click the display to add a node; double-click a node to remove it. Every 
 | **Attack Time** | How fast the gain reacts. |
 | **Release** | How fast the gain recovers. A long release holds the treatment. |
 | **Threshold** (−24 to +24 dB) | How far above its own body a sound must rise to count as a transient. Below 0 dB the threshold reaches into the body, so the body is treated too, more the deeper it goes. Drag the node's bar on the analyzer (0.1 dB steps). |
-| **Adapt** | Raises the threshold automatically in dense passages, so busy parts don't trigger constantly. Clicks into 0 %, where the threshold is exactly the line you set. |
-| **LINK TO GLOBAL** | On (default): Attack Time, Release, Threshold and Adapt follow the global values. Off: the node uses its own, starting from the global values. |
+| **LINK TO GLOBAL** | On (default): Attack Time, Release and Threshold follow the global values. Off: the node uses its own, starting from the global values. |
 | **ACTIVE** | Bypass the node without losing its settings. Also: the power icon on the node's label, Alt/Option-click on the node, or the right-click menu. Switching fades over 20 ms and never clicks. |
 
 Spectral nodes also have:
@@ -39,9 +38,15 @@ Spectral nodes also have:
 | Control | What it does |
 |---|---|
 | **DETECT: LEVEL / FLUX** | **Flux** (default) is spectral-flux style detection: a bin counts as rising only if it rises above the body of itself *and* its neighbours (a max filter across frequency, as in SuperFlux). Partials that wobble or glide, such as vibrato or pitch bends, don't trigger it. **Level** compares each bin with its own body only. |
-| **Focus** | 0 %: every bin in the node decides for itself, the most detailed. 100 %: the whole node reacts as one, using the energy-weighted rise of its region, which is the cleanest and punchiest. |
 
 The Nodes engine always detects by level, so it stays at zero latency.
+
+**Hidden for now: Adapt and Focus.** The code has two more per-node controls, switched off and hidden until needed (`pid::adaptAndFocus` in `Parameters.h`):
+
+- **Adapt** raises the threshold automatically in dense passages, by up to 1.5× the region's average rise over the last second.
+- **Focus** (Spectral) goes from every bin deciding for itself (0 %) to the whole node reacting as one (100 %).
+
+While hidden, the processing ignores them, so a value saved earlier can't act unseen.
 
 ### How detection works
 
@@ -59,14 +64,13 @@ Every node has a bar on the analyzer, across its region (half-height width). The
 - Drag the bar up or down: 0.1 dB steps, Shift = fine, double-click = default.
 - Below the body (threshold under 0 dB), the body is treated as well.
 - A linked node's bar moves the global threshold; its label says GLOBAL.
-- When Adapt is on, a dashed bar shows where the threshold has moved to.
 - Silence (below about −70 dBFS) is never treated, wherever the bar is.
 
 ## Global controls
 
 | Control | Purpose |
 |---|---|
-| Attack Time, Release, Threshold, Adapt | Used by every linked node. |
+| Attack Time, Release, Threshold | Used by every linked node. |
 | Lookahead (0–5 ms) | Nodes engine: delays the audio so the gain change lands on the first sample of the attack. |
 | Mix, Output | Parallel blend, which is always sample-aligned, and output trim. |
 | Delta | Listen only to what is being removed or added. |
@@ -109,8 +113,9 @@ Pick a skin from the menu in the header: **Midnight**, **Daylight**, **Ocean**, 
   - A node moved down lowers drum-hit peaks; moved up, it raises them.
 - **Detection.**
   - Flux ignores vibrato that the Level detector would treat (about 10 dB less treatment).
-  - Focus at 100 % makes a whole node react to a transient in part of its region.
-  - Threshold, Adapt and Release each change the amount of treatment as expected.
+  - Focus at 100 % makes a whole node react to a transient in part of its region (engine test; Focus is hidden for now).
+  - Threshold, Release and (engine test, hidden for now) Adapt each change the amount of treatment as expected.
+  - While hidden, Adapt and Focus values are ignored by the plugin (bit-exact).
   - A threshold below 0 dB treats a steady tone's body; at +6 dB the same tone is left untouched (−146 dB).
   - Per-node timing and threshold are independent of the other nodes.
 - **Clean switching.** Turning on a node at +24 dB during a steady tone deviates less than −130 dB, with no burst. A bypassed node is bit-identical to no node.
@@ -127,8 +132,8 @@ Pick a skin from the menu in the header: **Midnight**, **Daylight**, **Ocean**, 
 
 ## Changes in 1.1
 
-- **New detection:** per node, a gain set by the node's height (up = boost, down = cut transients), Attack Time, Release, Threshold (dB) and Adapt.
-- **Spectral nodes:** up to 8 nodes shape the Spectral engine region by region, with a Level/Flux detector and Focus.
+- **New detection:** per node, a gain set by the node's height (up = boost, down = cut transients), Attack Time, Release and Threshold (dB).
+- **Spectral nodes:** up to 8 nodes shape the Spectral engine region by region, with a Level/Flux detector.
 - **Threshold bars** on the analyzer: one per node, draggable, reaching into the body below 0 dB (threshold range −24 to +24 dB).
 - **Neutral by default:** no nodes at start, and new nodes at 0 dB. Nothing outside a node is processed.
 - **Bypass on the node:** power icon, Alt/Option-click, right-click menu or the ACTIVE button. Switching is click-free.

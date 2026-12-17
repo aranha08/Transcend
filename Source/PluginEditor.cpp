@@ -285,7 +285,8 @@ TranscendEditor::TranscendEditor (TranscendProcessor& p) : AudioProcessorEditor 
     globalA[0].bind (proc.apvts, pid::attack, "Attack Time");
     globalA[1].bind (proc.apvts, pid::release, "Release");
     globalA[2].bind (proc.apvts, pid::thresh, "Threshold");
-    globalA[3].bind (proc.apvts, pid::adapt, "Adapt", "cut", adaptSnap);
+    if (pid::adaptAndFocus) globalA[3].bind (proc.apvts, pid::adapt, "Adapt", "cut", adaptSnap);
+    else globalA[3].unbind();
     globalB[0].bind (proc.apvts, pid::look, "Lookahead");
     globalB[1].bind (proc.apvts, pid::mix, "Mix");
     globalB[2].bind (proc.apvts, pid::output, "Output");
@@ -527,7 +528,7 @@ void TranscendEditor::rebuildPointPanel()
     rowA[1].bind (s, pointParam ("q"), "Q / Width");
     rowA[0].slider.setTooltip ("Type an exact value: e.g. 2500, 2.5k, 2.5 kHz");
     rowA[1].slider.setTooltip (isSpec ? "Width of the region this node shapes" : "Width of the bell");
-    if (isSpec)
+    if (isSpec && pid::adaptAndFocus)
     {
         rowA[2].bind (s, pointParam ("focus"), "Focus");
         rowA[2].slider.setTooltip ("0 %: every frequency bin in the node decides for itself (most detailed). "
@@ -540,7 +541,7 @@ void TranscendEditor::rebuildPointPanel()
     rowB[0].bind (s, linked ? pid::attack : pointParam ("att"), "Attack Time");
     rowB[1].bind (s, linked ? pid::release : pointParam ("rel"), "Release");
     rowB[2].bind (s, linked ? pid::thresh : pointParam ("thr"), "Threshold");
-    rowB[3].bind (s, linked ? pid::adapt : pointParam ("adapt"), "Adapt", "cut", adaptSnap);
+    if (pid::adaptAndFocus) rowB[3].bind (s, linked ? pid::adapt : pointParam ("adapt"), "Adapt", "cut", adaptSnap);
     for (auto& k : rowB)
     {
         k.setEnabled (! linked);
@@ -552,8 +553,8 @@ void TranscendEditor::rebuildPointPanel()
                                "reaches into the body, so the body is treated too. Also: drag the node's bar on the analyzer.");
     rowB[3].slider.setTooltip ("Raises the threshold in dense passages. 0 = the threshold is exactly the line you set.");
     linkBtn.setToggleState (linked, dontSendNotification);
-    linkBtn.setTooltip (linked ? "On: this node follows the global attack, release, threshold and adapt. Click to give it its own."
-                               : "Off: this node uses its own attack, release, threshold and adapt. Click to follow the global values again.");
+    linkBtn.setTooltip (linked ? "On: this node follows the global attack time, release and threshold. Click to give it its own."
+                               : "Off: this node uses its own attack time, release and threshold. Click to follow the global values again.");
     resized();
 }
 

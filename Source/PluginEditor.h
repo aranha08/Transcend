@@ -112,7 +112,8 @@ private:
     juce::OwnedArray<juce::TextButton> pointBtns;
     juce::TextButton activeBtn { "ACTIVE" }, linkBtn { "LINK TO GLOBAL" };
     Segment detSel { { { "LEVEL", 0.0f }, { "FLUX", 1.0f } } };
-    // row A: frequency, Q, focus; row B: attack time, release time, threshold, adapt
+    // row A: frequency, Q, (focus); row B: attack time, release time, threshold, (adapt).
+    // Focus and Adapt are hidden while pid::adaptAndFocus is false.
     std::array<Knob, 3> rowA;
     std::array<Knob, 4> rowB;
 

@@ -24,6 +24,10 @@ inline const juce::StringArray detectorNames { "Level", "Flux" };
 inline const juce::StringArray osNames { "1x", "2x", "4x", "8x" };
 inline const juce::StringArray resNames { "256", "512", "1024", "2048", "4096" };
 
+/** Adapt (raises the threshold in dense passages) and Focus (per bin vs whole node) exist but are
+    hidden for now: off in the GUI and ignored by the processing, so a saved value can't act unseen. */
+constexpr bool adaptAndFocus = false;
+
 /** Version of the parameter set saved with each session (1.0 sessions have none). */
 constexpr int stateVersion = 2;
 } // namespace pid
