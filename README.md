@@ -23,7 +23,7 @@ Each engine keeps its own 8 nodes.
 
 Double-click the display to add a node; double-click a node to remove it.
 
-**Several nodes at once:** Cmd-click (Mac) / Ctrl-click (Windows) a node to add it to the selection or take it out, or drag a rectangle on empty space (with Cmd/Ctrl it adds to the selection). Dragging any selected node moves them all by the same interval and the same dB, the mouse wheel over a selected node scales the Q of all of them, and the right-click menu (Active, Gain to 0 dB, Remove) acts on all of them. Each such edit is one undo step. The node you clicked last is the main one: its label and the panel below show it. A click on empty space goes back to one node.
+**Several nodes at once:** Cmd-click (Mac) / Ctrl-click (Windows) a node to add it to the selection or take it out, or drag a rectangle on empty space (with Cmd/Ctrl it adds to the selection). Dragging any selected node moves them all by the same interval and the same dB (the group keeps its shape: it stops when one of its nodes reaches 20 Hz, 20 kHz or ±24 dB), the mouse wheel over a selected node scales the Q of all of them, and the right-click menu (Active, Gain to 0 dB, Remove) acts on all of them. Each such edit is one undo step. The node you clicked last is the main one: its label and the panel below show it. A click on empty space goes back to one node.
 
 Every node has:
 

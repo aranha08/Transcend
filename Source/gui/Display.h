@@ -45,6 +45,15 @@ public:
     bool isSelected (int i) const noexcept { return i >= 0 && (i == selectedNode || ((selMask >> i) & 1u) != 0); }
     int selectionSize() const;
 
+    /** The right-click menu: which nodes it acts on (the clicked node, or the whole selection when the
+        clicked node is part of it), and what each item does: one undo step for all of them. */
+    enum MenuItem { menuActive = 1, menuGainZero = 2, menuRemove = 4 };
+    std::vector<int> menuNodes (int clicked) const;
+    void applyMenu (int clicked, int item);
+    /** Back to one node after an engine switch or a node chosen in the panel; removed nodes leave the
+        selection. Runs on every display frame. */
+    void syncSelection();
+
     /** Values on a node's label that can be typed into: double-click one, Enter / Esc, Tab = next. */
     enum Field { freqField = 0, qField = 1, gainField = 2, numFields = 3 };
     juce::Rectangle<float> labelField (int node, int field) const;

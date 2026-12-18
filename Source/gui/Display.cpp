@@ -129,13 +129,17 @@ void Display::timerCallback()
     for (int i = 0; i < tr::SpectralEngine::displayPoints; ++i)
         follow (specGainDisp[(size_t) i], proc.spectral.display[(size_t) i].load());
 
+    syncSelection();
+    repaint();
+}
+
+void Display::syncSelection()
+{
     // another engine, or a node chosen in the panel: back to a single selection
     const int engine = (int) pv (pid::engine);
     if (engine != lastEngine || selectedNode != lastSelected) { lastEngine = engine; selectOnly (selectedNode); }
     for (int i = 0; i < pid::numNodes; ++i)
         if (! placed (i)) selMask &= ~(1u << i);
-
-    repaint();
 }
 
 int Display::selectionSize() const
@@ -672,52 +676,73 @@ void Display::toggleActive (int i)
     setParam (nid (i, "active"), on ? 0.0f : 1.0f);
 }
 
-void Display::showNodeMenu (int i)
+std::vector<int> Display::menuNodes (int clicked) const
 {
     // on a selected node of a multi-selection, the menu acts on all selected nodes
     std::vector<int> nodes;
-    if (isSelected (i) && selectionSize() > 1)
+    if (isSelected (clicked) && selectionSize() > 1)
     {
         for (int k = 0; k < pid::numNodes; ++k)
             if (placed (k) && isSelected (k)) nodes.push_back (k);
     }
     else
-        nodes.push_back (i);
+        nodes.push_back (clicked);
+    return nodes;
+}
+
+static String menuWhat (const std::vector<int>& nodes, int clicked)
+{
+    return nodes.size() > 1 ? String ((int) nodes.size()) + " nodes" : "Node " + String (clicked + 1);
+}
+
+void Display::applyMenu (int i, int item)
+{
+    const auto nodes = menuNodes (i);
+    const auto what = menuWhat (nodes, i);
+    if (item == menuActive)
+    {
+        const bool on = active (i); // all take the opposite of the clicked node's state
+        UndoHistory::Group group (proc.undo, String (on ? "Bypass " : "Activate ") + what);
+        for (int k : nodes) setParam (nid (k, "active"), on ? 0.0f : 1.0f);
+    }
+    else if (item == menuGainZero)
+    {
+        UndoHistory::Group group (proc.undo, "Gain to 0 dB: " + what);
+        for (int k : nodes) setParam (nid (k, "gain"), 0.0f);
+    }
+    else if (item == menuRemove)
+    {
+        UndoHistory::Group group (proc.undo, "Remove " + what);
+        for (int k : nodes) setParam (nid (k, "on"), 0.0f);
+        // the main node stays on a node that is still there
+        int keep = i;
+        for (int k = 0; k < pid::numNodes; ++k)
+            if (placed (k)) { keep = k; break; }
+        selectOnly (keep);
+        if (onSelectNode) onSelectNode (keep);
+    }
+    repaint();
+}
+
+void Display::showNodeMenu (int i)
+{
+    const auto nodes = menuNodes (i);
     const bool many = nodes.size() > 1;
-    const String what = many ? String ((int) nodes.size()) + " nodes" : "Node " + String (i + 1);
+    const String what = menuWhat (nodes, i);
     bool anyGain = false;
     for (int k : nodes) anyGain = anyGain || std::abs (pv (nid (k, "gain"))) > 0.0f;
 
     PopupMenu m;
     m.setLookAndFeel (&getLookAndFeel());
     m.addSectionHeader (what.toUpperCase());
-    m.addItem (1, "Active", true, active (i));
+    m.addItem (menuActive, "Active", true, active (i));
     m.addSeparator();
-    m.addItem (2, "Gain to 0 dB", anyGain);
+    m.addItem (menuGainZero, "Gain to 0 dB", anyGain);
     m.addSeparator();
-    m.addItem (4, many ? "Remove " + what : "Remove");
-    m.showMenuAsync (PopupMenu::Options().withMousePosition(), [safe = SafePointer<Display> (this), i, nodes, what] (int r)
+    m.addItem (menuRemove, many ? "Remove " + what : "Remove");
+    m.showMenuAsync (PopupMenu::Options().withMousePosition(), [safe = SafePointer<Display> (this), i] (int r)
     {
-        if (safe == nullptr || r == 0) return;
-        auto& d = *safe;
-        if (r == 1)
-        {
-            const bool on = d.active (i); // all take the opposite of the clicked node's state
-            UndoHistory::Group group (d.proc.undo, String (on ? "Bypass " : "Activate ") + what);
-            for (int k : nodes) d.setParam (d.nid (k, "active"), on ? 0.0f : 1.0f);
-        }
-        else if (r == 2)
-        {
-            UndoHistory::Group group (d.proc.undo, "Gain to 0 dB: " + what);
-            for (int k : nodes) d.setParam (d.nid (k, "gain"), 0.0f);
-        }
-        else if (r == 4)
-        {
-            UndoHistory::Group group (d.proc.undo, "Remove " + what);
-            for (int k : nodes) d.setParam (d.nid (k, "on"), 0.0f);
-            d.selectOnly (i);
-        }
-        d.repaint();
+        if (safe != nullptr && r != 0) safe->applyMenu (i, r);
     });
 }
 
@@ -922,13 +947,25 @@ void Display::mouseDrag (const MouseEvent& e)
         else f = originFreq;
     }
 
-    p->setValueNotifyingHost (p->convertTo0to1 (jlimit (fMin, fMax, f)));
-    if (gp != nullptr)
+    gdb = jlimit (-gainRange, gainRange, gdb);
+    if (std::abs (gdb) < 0.4f) gdb = 0.0f; // clicks into 0 dB
+    f = jlimit (fMin, fMax, f);
     {
-        gdb = jlimit (-gainRange, gainRange, gdb);
-        if (std::abs (gdb) < 0.4f) gdb = 0.0f; // clicks into 0 dB
-        gp->setValueNotifyingHost (gp->convertTo0to1 (gdb));
+        // a selection moves as one shape: when one of its nodes reaches an edge, the whole group stops
+        float loF = fMax, hiF = fMin, loG = gainRange, hiG = -gainRange;
+        for (int k = 0; k < pid::numNodes; ++k)
+            if (k == dragIndex || (placed (k) && isSelected (k)))
+            {
+                loF = jmin (loF, groupFreq[(size_t) k]); hiF = jmax (hiF, groupFreq[(size_t) k]);
+                loG = jmin (loG, groupGain[(size_t) k]); hiG = jmax (hiG, groupGain[(size_t) k]);
+            }
+        const float base = jmax (1.0f, groupFreq[(size_t) dragIndex]);
+        const float ratio = jlimit (fMin / jmax (1.0f, loF), fMax / jmax (1.0f, hiF), f / base);
+        f = base * ratio;
+        gdb = groupGain[(size_t) dragIndex] + jlimit (-gainRange - loG, gainRange - hiG, gdb - groupGain[(size_t) dragIndex]);
     }
+    p->setValueNotifyingHost (p->convertTo0to1 (jlimit (fMin, fMax, f)));
+    if (gp != nullptr) gp->setValueNotifyingHost (gp->convertTo0to1 (jlimit (-gainRange, gainRange, gdb)));
 
     // the rest of the selection: the same interval and the same dB change as the main node
     const float ratio = pv (nid (dragIndex, "freq")) / jmax (1.0f, groupFreq[(size_t) dragIndex]);

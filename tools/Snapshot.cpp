@@ -5,6 +5,7 @@
 #include "../Source/PluginProcessor.h"
 #include "../Source/gui/LookAndFeel.h"
 
+#include <map>
 #include <random>
 
 using namespace juce;
@@ -55,6 +56,254 @@ private:
         editor.reset();
         editor.reset (proc->createEditor());
         editor->setSize (1180, 820);
+    }
+
+    /** Multi-select, with simulated mouse events on the Spectral nodes:
+        node 1 = 70 Hz +9 dB, node 2 = 6 kHz -10 dB, node 3 = 600 Hz 0 dB (bypassed). */
+    void multiSelectChecks (Display& d)
+    {
+        struct Gestures : AudioProcessorListener
+        {
+            std::map<int, int> open, begun;
+            void audioProcessorParameterChanged (AudioProcessor*, int, float) override {}
+            void audioProcessorChanged (AudioProcessor*, const ChangeDetails&) override {}
+            void audioProcessorParameterChangeGestureBegin (AudioProcessor*, int i) override { ++open[i]; ++begun[i]; }
+            void audioProcessorParameterChangeGestureEnd (AudioProcessor*, int i) override { --open[i]; }
+            bool balanced() const { for (auto& [k, v] : open) if (v != 0) return false; return true; }
+            void clear() { open.clear(); begun.clear(); }
+        } gestures;
+        proc->addListener (&gestures);
+
+        int passed = 0, total = 0;
+        auto report = [&] (bool ok, const String& what) { ++total; passed += ok ? 1 : 0; std::printf ("%s %s\n", ok ? "PASS" : "FAIL", what.toRawUTF8()); };
+        auto val = [this] (int i, const char* n) { return proc->apvts.getRawParameterValue (pid::snode (i, n))->load(); };
+        auto pindex = [this] (int i, const char* n) { return proc->apvts.getParameter (pid::snode (i, n))->getParameterIndex(); };
+        auto near = [] (float a, float b, float tol) { return std::abs (a - b) <= tol; };
+        const auto plot = d.getLocalBounds().toFloat().reduced (1.0f).withTrimmedBottom (18.0f).withTrimmedRight (34.0f);
+        auto handle = [&] (int i)
+        {
+            return Point<float> (plot.getX() + plot.getWidth() * std::log (val (i, "freq") / 20.0f) / std::log (1000.0f),
+                                 plot.getCentreY() - val (i, "gain") / 24.0f * plot.getHeight() * 0.44f);
+        };
+        auto ev = [&] (Point<float> at, ModifierKeys mods)
+        {
+            return MouseEvent (Desktop::getInstance().getMainMouseSource(), at, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                               &d, &d, Time::getCurrentTime(), at, Time::getCurrentTime(), 1, false);
+        };
+        const auto lmb = ModifierKeys (ModifierKeys::leftButtonModifier);
+        const auto cmd = ModifierKeys (ModifierKeys::leftButtonModifier | ModifierKeys::commandModifier);
+        const auto shift = ModifierKeys (ModifierKeys::leftButtonModifier | ModifierKeys::shiftModifier);
+        const auto alt = ModifierKeys (ModifierKeys::leftButtonModifier | ModifierKeys::altModifier);
+        auto click = [&] (Point<float> at, ModifierKeys m) { d.mouseDown (ev (at, m)); d.mouseUp (ev (at, m)); };
+        // Alt held at the click is bypass, so Alt (one axis) is pressed once the drag has started
+        auto drag = [&] (Point<float> from, Point<float> to, ModifierKeys m)
+        {
+            d.mouseDown (ev (from, m.isAltDown() ? ModifierKeys (ModifierKeys::leftButtonModifier) : m));
+            for (int s = 1; s <= 8; ++s) d.mouseDrag (ev (from + (to - from) * ((float) s / 8.0f), m));
+            d.mouseUp (ev (to, m));
+        };
+        auto wheel = [&] (Point<float> at, float dy) { d.mouseWheelMove (ev (at, {}), MouseWheelDetails { 0.0f, dy, false, false, false }); };
+        const Point<float> empty (plot.getX() + 20.0f, plot.getBottom() - 20.0f);
+        auto sel = [&]
+        {
+            String s;
+            for (int k = 0; k < 3; ++k) if (d.isSelected (k)) s << (s.isEmpty() ? "" : "+") << (k + 1);
+            return "{" + s + "} main " + String (d.selectedNode + 1);
+        };
+        auto is = [&] (std::initializer_list<int> nodes, int main)
+        {
+            int n = 0;
+            for (int k : nodes) n += d.isSelected (k) ? 1 : 0;
+            return n == (int) nodes.size() && d.selectionSize() == (int) nodes.size() && d.selectedNode == main;
+        };
+
+        struct Node { float freq, gain, q, active; };
+        const Node start[3] = { { 70.0f, 9.0f, val (0, "q"), 1.0f }, { 6000.0f, -10.0f, 0.6f, 1.0f }, { 600.0f, 0.0f, val (2, "q"), 0.0f } };
+        auto restore = [&] (int selectNode)
+        {
+            for (int k = 0; k < 3; ++k)
+            {
+                set (pid::snode (k, "on"), 1.0f); set (pid::snode (k, "freq"), start[k].freq); set (pid::snode (k, "gain"), start[k].gain);
+                set (pid::snode (k, "q"), start[k].q); set (pid::snode (k, "active"), start[k].active);
+            }
+            click (empty, lmb);
+            if (selectNode >= 0) click (handle (selectNode), lmb);
+            proc->undo.clear();
+            gestures.clear();
+        };
+        auto isStart = [&] (int k) { return near (val (k, "freq"), start[k].freq, start[k].freq * 0.002f) && near (val (k, "gain"), start[k].gain, 0.02f)
+                                            && near (val (k, "q"), start[k].q, 0.005f) && val (k, "active") == start[k].active && val (k, "on") > 0.5f; };
+
+        // ---- selecting
+        restore (1);
+        report (is ({ 1 }, 1), "click node 2: only node 2 " + sel());
+        click (handle (0), cmd);
+        report (is ({ 0, 1 }, 0), "Cmd/Ctrl-click node 1: added, it becomes the main node " + sel());
+        click (handle (2), cmd);
+        report (is ({ 0, 1, 2 }, 2), "Cmd/Ctrl-click node 3 (bypassed): added too " + sel());
+        click (handle (2), cmd);
+        report (is ({ 0, 1 }, 0), "Cmd/Ctrl-click node 3 again: taken out, the main node moves to a selected one " + sel());
+        click (handle (0), cmd);
+        report (is ({ 1 }, 1), "Cmd/Ctrl-click the main node: taken out, node 2 is main " + sel());
+        click (handle (1), cmd);
+        report (is ({ 1 }, 1), "Cmd/Ctrl-click the only selected node: stays selected (never empty) " + sel());
+        click (handle (0), cmd);
+        click (handle (1), lmb);
+        report (is ({ 0, 1 }, 1), "plain click on a selected node: selection kept, it becomes main " + sel());
+        click (handle (2), lmb);
+        report (is ({ 2 }, 2), "plain click on an unselected node: only that one " + sel());
+        report (isStart (0) && isStart (1) && isStart (2), "clicks without moving change no value");
+
+        // ---- rectangle
+        restore (0);
+        const auto h1 = handle (1);
+        drag (h1 + Point<float> (-40.0f, -40.0f), h1 + Point<float> (40.0f, 40.0f), lmb);
+        report (is ({ 1 }, 1), "rectangle around node 2: node 2 " + sel());
+        const auto h0 = handle (0);
+        drag (h0 + Point<float> (-30.0f, -30.0f), h0 + Point<float> (30.0f, 30.0f), cmd);
+        report (is ({ 0, 1 }, 1), "Cmd/Ctrl + rectangle around node 1: added " + sel());
+        drag ({ plot.getX() + 2.0f, plot.getY() + 2.0f }, { plot.getRight() - 2.0f, plot.getBottom() - 2.0f }, lmb);
+        report (d.selectionSize() == 3, "rectangle around everything: all 3 nodes " + sel());
+        {
+            // live: the rectangle grows over two nodes, then shrinks back over one
+            d.mouseDown (ev ({ plot.getRight() - 2.0f, plot.getY() + 2.0f }, lmb));
+            d.mouseDrag (ev ({ handle (2).x - 20.0f, plot.getBottom() - 2.0f }, lmb));
+            const int both = d.selectionSize();
+            d.mouseDrag (ev ({ handle (1).x - 20.0f, plot.getBottom() - 2.0f }, lmb));
+            d.mouseUp (ev ({ handle (1).x - 20.0f, plot.getBottom() - 2.0f }, lmb));
+            report (both == 2 && is ({ 1 }, 1), "rectangle follows the mouse: 2 nodes, then shrunk to 1 " + sel());
+        }
+        click (handle (0), cmd);
+        drag ({ plot.getX() + 5.0f, plot.getBottom() - 40.0f }, { plot.getX() + 60.0f, plot.getBottom() - 5.0f }, lmb);
+        report (d.selectionSize() == 1, "rectangle over no node: back to one node " + sel());
+        click (handle (0), cmd);
+        click (empty, lmb);
+        report (d.selectionSize() == 1, "click on empty space: back to one node " + sel());
+        report (isStart (0) && isStart (1) && isStart (2), "selecting moves no node");
+
+        // ---- moving several nodes
+        restore (1);
+        click (handle (0), cmd);
+        click (handle (1), lmb);
+        gestures.clear();
+        drag (handle (1), handle (1) + Point<float> (-60.0f, -25.0f), lmb);
+        {
+            const float r1 = val (1, "freq") / start[1].freq, r0 = val (0, "freq") / start[0].freq;
+            const float dg1 = val (1, "gain") - start[1].gain, dg0 = val (0, "gain") - start[0].gain;
+            report (near (r0 / r1, 1.0f, 0.002f) && r1 < 0.95f && near (dg0, dg1, 0.02f) && dg1 > 1.0f,
+                    "drag node 2: node 1 moves by the same interval and dB (x" + String (r1, 3) + " / x" + String (r0, 3) + ", " + String (dg1, 2) + " / " + String (dg0, 2) + " dB)");
+            report (isStart (2), "drag: the unselected node 3 stays put");
+            bool all = gestures.balanced();
+            for (int k : { 0, 1 }) for (const char* n : { "freq", "gain" }) all = all && gestures.begun[pindex (k, n)] == 1;
+            report (all && gestures.begun.count (pindex (2, "freq")) == 0, "drag: one host gesture per moved parameter, all closed (automation records cleanly)");
+            const float m0 = val (0, "freq"), m1 = val (1, "freq");
+            proc->undo.undo();
+            report (isStart (0) && isStart (1), "one undo puts both nodes back");
+            proc->undo.redo();
+            report (near (val (0, "freq"), m0, 0.1f) && near (val (1, "freq"), m1, 1.0f), "redo moves both again");
+            report (! proc->undo.undo() || (isStart (0) && isStart (1) && ! proc->undo.canUndo()), "the group move was exactly one undo step");
+        }
+        restore (1); click (handle (0), cmd); click (handle (1), lmb);
+        drag (handle (1), handle (1) + Point<float> (-90.0f, -6.0f), alt);
+        report (val (0, "gain") == start[0].gain && val (1, "gain") == start[1].gain && near ((val (0, "freq") / start[0].freq) / (val (1, "freq") / start[1].freq), 1.0f, 0.002f)
+                && val (1, "freq") < start[1].freq * 0.9f, "Alt-drag sideways: " + String (val (0, "gain"), 4) + " / " + String (val (1, "gain"), 4) + " dB, x" + String (val (0, "freq") / start[0].freq, 3) + " / x" + String (val (1, "freq") / start[1].freq, 3) + ": both move in frequency only, gains exact");
+        restore (1); click (handle (0), cmd); click (handle (1), lmb);
+        drag (handle (1), handle (1) + Point<float> (-50.0f, 0.0f), shift);
+        {
+            const float r1 = val (1, "freq") / start[1].freq, r0 = val (0, "freq") / start[0].freq;
+            report (r1 < 1.0f && r1 > 0.95f && near (r0 / r1, 1.0f, 0.002f), "Shift-drag: fine, both by the same small interval (x" + String (r1, 4) + ")");
+        }
+        restore (1); click (handle (0), cmd);
+        drag (handle (0), { plot.getX() - 300.0f, handle (0).y }, lmb);
+        report (near (val (0, "freq"), 20.0f, 0.05f) && near (val (1, "freq"), 6000.0f * 20.0f / 70.0f, 1.0f),
+                "drag past 20 Hz: the group stops when node 1 reaches the edge, interval kept (" + String (val (0, "freq"), 1) + " Hz, " + String (val (1, "freq"), 0) + " Hz)");
+        restore (1); click (handle (0), cmd); click (handle (1), lmb);
+        drag (handle (1), { plot.getRight() + 400.0f, handle (1).y }, lmb);
+        report (near (val (1, "freq"), 20000.0f, 2.0f) && near (val (0, "freq"), 70.0f * 20000.0f / 6000.0f, 0.5f),
+                "drag past 20 kHz: the group stops at the edge, interval kept (" + String (val (0, "freq"), 1) + " Hz, " + String (val (1, "freq"), 0) + " Hz)");
+        restore (1); click (handle (0), cmd);
+        drag (handle (0), { handle (0).x, plot.getY() - 300.0f }, alt);
+        report (near (val (0, "gain"), 24.0f, 0.01f) && near (val (1, "gain"), 5.0f, 0.02f),
+                "drag up past +24 dB: the group stops when node 1 reaches +24, node 2 = +5 dB (" + String (val (1, "gain"), 2) + ")");
+        restore (1); click (handle (0), cmd);
+        drag (handle (0), { handle (0).x, plot.getBottom() + 300.0f }, alt);
+        report (near (val (1, "gain"), -24.0f, 0.01f) && near (val (0, "gain"), -5.0f, 0.02f),
+                "drag down past -24 dB: the group stops when node 2 reaches -24, node 1 = -5 dB (" + String (val (0, "gain"), 2) + ")");
+        restore (1); click (handle (0), cmd);
+        drag (handle (2), handle (2) + Point<float> (40.0f, -20.0f), lmb);
+        report (is ({ 2 }, 2) && isStart (0) && isStart (1) && val (2, "freq") > start[2].freq, "dragging an unselected node: only that node moves, it becomes the selection");
+
+        // ---- mouse wheel (Q)
+        restore (1); click (handle (0), cmd); click (handle (1), lmb);
+        wheel (handle (1), 0.25f);
+        {
+            const float k0 = val (0, "q") / start[0].q, k1 = val (1, "q") / start[1].q;
+            report (k0 > 1.2f && near (k0, k1, 0.01f) && isStart (2), "wheel over a selected node: Q of both by the same factor (x" + String (k1, 3) + "), node 3 untouched");
+            proc->undo.undo();
+            report (isStart (0) && isStart (1), "one undo puts both Qs back");
+        }
+        wheel (handle (2), 0.25f);
+        report (val (2, "q") > start[2].q * 1.2f && isStart (0) && isStart (1), "wheel over an unselected node: only its Q");
+        restore (1);
+        wheel (handle (1), 0.1f); wheel (handle (1), 0.1f); wheel (handle (1), 0.1f);
+        proc->undo.undo();
+        report (isStart (1), "one node: quick wheel moves merge into one undo step");
+        wheel (empty, 0.25f);
+        report (val (1, "q") > start[1].q * 1.2f, "wheel over empty space: the main node's Q");
+
+        // ---- right-click menu
+        restore (1); click (handle (0), cmd);
+        report (d.menuNodes (0) == std::vector<int> { 0, 1 } && d.menuNodes (2) == std::vector<int> { 2 },
+                "menu on a selected node acts on the selection, on another node only on that node");
+        d.applyMenu (0, Display::menuActive);
+        report (val (0, "active") == 0.0f && val (1, "active") == 0.0f && val (2, "active") == 0.0f && is ({ 0, 1 }, 0), "menu Active: both bypassed, selection kept");
+        proc->undo.undo();
+        report (isStart (0) && isStart (1), "one undo: both active again");
+        restore (1); click (handle (2), cmd);
+        d.applyMenu (2, Display::menuActive);
+        report (val (1, "active") == 1.0f && val (2, "active") == 1.0f, "menu Active from a bypassed node: all take its opposite (both on)");
+        restore (1); click (handle (0), cmd);
+        d.applyMenu (1, Display::menuGainZero);
+        report (val (0, "gain") == 0.0f && val (1, "gain") == 0.0f && isStart (2), "menu Gain to 0 dB: both at 0 dB");
+        proc->undo.undo();
+        report (isStart (0) && isStart (1), "one undo: both gains back");
+        restore (1); click (handle (0), cmd);
+        d.applyMenu (1, Display::menuRemove);
+        report (val (0, "on") == 0.0f && val (1, "on") == 0.0f && val (2, "on") == 1.0f && is ({ 2 }, 2), "menu Remove: both removed, node 3 left and selected " + sel());
+        proc->undo.undo();
+        report (isStart (0) && isStart (1), "one undo: both nodes back with their settings");
+        restore (1);
+        d.applyMenu (0, Display::menuGainZero);
+        report (val (0, "gain") == 0.0f && isStart (1), "menu on an unselected node: only that node");
+
+        // ---- the selection follows the rest of the plug-in
+        restore (1); click (handle (0), cmd);
+        set (pid::engine, (float) pid::nodes); d.syncSelection();
+        set (pid::engine, (float) pid::spectral); d.syncSelection();
+        report (d.selectionSize() == 1, "switching engine: back to one node " + sel());
+        restore (1); click (handle (0), cmd);
+        d.selectedNode = 2; d.syncSelection();
+        report (is ({ 2 }, 2), "a node chosen in the panel: just that one " + sel());
+        restore (1); click (handle (0), cmd); click (handle (2), cmd);
+        set (pid::snode (0, "on"), 0.0f); d.syncSelection();
+        report (! d.isSelected (0) && is ({ 1, 2 }, 2), "a selected node removed elsewhere leaves the selection " + sel());
+
+        // a picture of a selection
+        restore (1); click (handle (0), cmd);
+        d.mouseDown (ev ({ plot.getX() + 2.0f, plot.getY() + 2.0f }, cmd));
+        d.mouseDrag (ev ({ handle (1).x - 60.0f, plot.getBottom() - 10.0f }, cmd));
+        auto pic = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);
+        d.mouseUp (ev ({ handle (1).x - 60.0f, plot.getBottom() - 10.0f }, cmd));
+        {
+            FileOutputStream ls (outDir.getChildFile ("gui_multiselect.png"));
+            ls.setPosition (0); ls.truncate();
+            PNGImageFormat().writeImageToStream (pic, ls);
+        }
+
+        restore (1);
+        proc->removeListener (&gestures);
+        std::printf ("multi-select: %d of %d checks passed\n", passed, total);
+        std::fflush (stdout);
     }
 
     static Display* findDisplay (Component* c)
@@ -207,77 +456,9 @@ private:
                         type ("", KeyPress::escapeKey);
                         std::fflush (stdout);
                     }
-                    // multi-select (Spectral nodes 1 and 2: 70 Hz +9 dB, 6 kHz -10 dB)
-                    {
-                        auto val = [this] (int i, const char* n) { return proc->apvts.getRawParameterValue (pid::snode (i, n))->load(); };
-                        auto setv = [this] (int i, const char* n, float v) { auto* q = proc->apvts.getParameter (pid::snode (i, n)); q->setValueNotifyingHost (q->convertTo0to1 (v)); };
-                        auto report = [] (bool ok, const String& what) { std::printf ("%s %s\n", ok ? "PASS" : "FAIL", what.toRawUTF8()); };
-                        const auto plot = d->getLocalBounds().toFloat().reduced (1.0f).withTrimmedBottom (18.0f).withTrimmedRight (34.0f);
-                        auto handle = [&] (int i)
-                        {
-                            return Point<float> (plot.getX() + plot.getWidth() * std::log (val (i, "freq") / 20.0f) / std::log (1000.0f),
-                                                 plot.getCentreY() - val (i, "gain") / 24.0f * plot.getHeight() * 0.44f);
-                        };
-                        auto ev = [&] (Point<float> at, ModifierKeys mods, int clicks = 1)
-                        {
-                            return MouseEvent (Desktop::getInstance().getMainMouseSource(), at, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-                                               d, d, Time::getCurrentTime(), at, Time::getCurrentTime(), clicks, false);
-                        };
-                        const auto lmb = ModifierKeys (ModifierKeys::leftButtonModifier);
-                        const auto cmd = ModifierKeys (ModifierKeys::leftButtonModifier | ModifierKeys::commandModifier);
-                        const float f0 = val (0, "freq"), g0 = val (0, "gain"), f1 = val (1, "freq"), g1 = val (1, "gain"), q0 = val (0, "q"), q1 = val (1, "q");
-
-                        // node 2 selected, Cmd/Ctrl-click node 1
-                        d->mouseDown (ev (handle (1), lmb)); d->mouseUp (ev (handle (1), lmb));
-                        d->mouseDown (ev (handle (0), cmd)); d->mouseUp (ev (handle (0), cmd));
-                        report (d->selectionSize() == 2 && d->isSelected (0) && d->isSelected (1), "Cmd/Ctrl-click adds a node: " + String (d->selectionSize()) + " selected");
-
-                        // drag node 2: node 1 moves by the same interval and the same dB
-                        const auto from = handle (1);
-                        d->mouseDown (ev (from, lmb));
-                        d->mouseDrag (ev (from + Point<float> (-60.0f, -25.0f), lmb));
-                        d->mouseUp (ev (from + Point<float> (-60.0f, -25.0f), lmb));
-                        const float r1 = val (1, "freq") / f1, r0 = val (0, "freq") / f0;
-                        const float dg1 = val (1, "gain") - g1, dg0 = val (0, "gain") - g0;
-                        report (std::abs (r0 / r1 - 1.0f) < 0.001f && r1 < 0.95f && std::abs (dg0 - dg1) < 0.01f && dg1 > 1.0f,
-                                "drag moves both: x" + String (r1, 3) + " / x" + String (r0, 3) + ", " + String (dg1, 2) + " / " + String (dg0, 2) + " dB");
-
-                        // one undo step restores both
-                        proc->undo.undo();
-                        report (std::abs (val (0, "freq") - f0) < 0.1f && std::abs (val (1, "freq") - f1) < 0.5f
-                                && std::abs (val (0, "gain") - g0) < 0.01f && std::abs (val (1, "gain") - g1) < 0.01f, "one undo restores both nodes");
-
-                        // the wheel over a selected node: Q of both
-                        d->mouseWheelMove (ev (handle (1), {}), MouseWheelDetails { 0.0f, 0.25f, false, false, false });
-                        report (val (0, "q") > q0 * 1.2f && val (1, "q") > q1 * 1.2f, "wheel: Q of both (" + String (val (0, "q"), 2) + ", " + String (val (1, "q"), 2) + ")");
-                        setv (0, "q", q0); setv (1, "q", q1);
-
-                        // a plain click on empty space: back to one node
-                        const Point<float> empty (plot.getX() + 20.0f, plot.getBottom() - 20.0f);
-                        d->mouseDown (ev (empty, lmb)); d->mouseUp (ev (empty, lmb));
-                        report (d->selectionSize() == 1, "click on empty space: " + String (d->selectionSize()) + " selected");
-
-                        // a rectangle around node 2 only
-                        const auto h1 = handle (1);
-                        d->mouseDown (ev (h1 + Point<float> (-40.0f, -40.0f), lmb));
-                        d->mouseDrag (ev (h1 + Point<float> (40.0f, 40.0f), lmb));
-                        d->mouseUp (ev (h1 + Point<float> (40.0f, 40.0f), lmb));
-                        report (d->selectionSize() == 1 && d->selectedNode == 1, "rectangle around node 2 only: node 2 selected");
-                        // a rectangle around everything: all placed nodes
-                        d->mouseDown (ev ({ plot.getX() + 2.0f, plot.getY() + 2.0f }, lmb));
-                        d->mouseDrag (ev ({ plot.getRight() - 2.0f, plot.getBottom() - 2.0f }, lmb));
-                        auto lasso = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);
-                        d->mouseUp (ev ({ plot.getRight() - 2.0f, plot.getBottom() - 2.0f }, lmb));
-                        report (d->selectionSize() == 3, "rectangle around everything: " + String (d->selectionSize()) + " selected (3 placed)");
-                        {
-                            FileOutputStream ls (outDir.getChildFile ("gui_multiselect.png"));
-                            ls.setPosition (0); ls.truncate();
-                            PNGImageFormat().writeImageToStream (lasso, ls);
-                        }
-                        d->mouseDown (ev (empty, lmb)); d->mouseUp (ev (empty, lmb));
-                        d->selectedNode = 0;
-                        std::fflush (stdout);
-                    }
+                    multiSelectChecks (*d);
+                    d->selectedNode = 0;
+                    d->syncSelection();
                     // how long one repaint of the display takes (software renderer, 1x)
                     Image tmp (Image::ARGB, d->getWidth(), d->getHeight(), true);
                     const auto t0 = Time::getMillisecondCounterHiRes();
