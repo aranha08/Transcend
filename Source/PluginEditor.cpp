@@ -550,7 +550,7 @@ void TranscendEditor::rebuildPointPanel()
     rowB[0].slider.setTooltip ("How fast this node's gain reacts");
     rowB[1].slider.setTooltip ("How fast this node's gain recovers");
     rowB[2].slider.setTooltip ("How far above its own body a sound must rise to count as a transient. Below 0 dB the threshold "
-                               "reaches into the body, so the body is treated too. Also: drag the node's bar on the analyzer.");
+                               "reaches into the body, so the body is treated too. Also: drag the node's threshold band on the analyzer.");
     rowB[3].slider.setTooltip ("Raises the threshold in dense passages. 0 = the threshold is exactly the line you set.");
     linkBtn.setToggleState (linked, dontSendNotification);
     linkBtn.setTooltip (linked ? "On: this node follows the global attack time, release and threshold. Click to give it its own."

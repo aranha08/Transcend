@@ -29,7 +29,7 @@ Double-click the display to add a node; double-click a node to remove it. Every 
 | **Gain** (−24 to +24 dB) | The node's height on the analyzer, like an EQ: drag it up to boost the transients in its region, down to cut them. It clicks into 0 dB (untouched). Frequency and gain move in one drag, which is one undo step. Type an exact value in the GAIN box. |
 | **Attack Time** | How fast the gain reacts. |
 | **Release** | How fast the gain recovers. A long release holds the treatment. |
-| **Threshold** (−24 to +24 dB) | How far above its own body a sound must rise to count as a transient. Below 0 dB the threshold reaches into the body, so the body is treated too, more the deeper it goes. Drag the node's bar on the analyzer (0.1 dB steps). |
+| **Threshold** (−24 to +24 dB) | How far above its own body a sound must rise to count as a transient. Below 0 dB the threshold reaches into the body, so the body is treated too, more the deeper it goes. Drag the node's threshold band on the analyzer (0.1 dB steps). |
 | **LINK TO GLOBAL** | On (default): Attack Time, Release and Threshold follow the global values. Off: the node uses its own, starting from the global values. |
 | **ACTIVE** | Bypass the node without losing its settings. Also: the power icon on the node's label, Alt/Option-click on the node, or the right-click menu. Switching fades over 20 ms and never clicks. |
 
@@ -57,14 +57,14 @@ Each detection point (an FFT bin, or a Nodes-engine band) follows its level two 
 
 **Rise** = fast − body is the transient: how far the sound jumps above its own body. Above the threshold it drives the node's gain, with a soft knee. The gain moves away from 0 dB at the Attack Time and back at the Release time, so a long Release holds the treatment. A steady sound has rise = 0, so with the threshold above 0 dB it is never touched.
 
-### Threshold bars
+### Threshold bands
 
-Every node has a bar on the analyzer, across its region (half-height width). The bar rides on the region's body level, as drawn, and sits threshold dB above it, so the peaks poking out above the bar are the transients the node treats.
+Every node shows its threshold as a translucent band behind its Q shape. The band spans the node's region, fading out at the sides with the node's bell. It hangs from the threshold line down to the region's body level (as drawn on the analyzer), so its height is the threshold. Peaks that poke above its top edge are the transients the node treats.
 
-- Drag the bar up or down: 0.1 dB steps, Shift = fine, double-click = default.
-- Below the body (threshold under 0 dB), the body is treated as well.
-- A linked node's bar moves the global threshold; its label says GLOBAL.
-- Silence (below about −70 dBFS) is never treated, wherever the bar is.
+- Drag anywhere on the band to move the threshold: 0.1 dB steps, Shift = fine. Double-click its top edge to reset.
+- With a threshold below 0 dB, the band hangs into the body, and the body is treated as well.
+- A linked node's band moves the global threshold; its label says GLOBAL.
+- Silence (below about −70 dBFS) is never treated, wherever the band is.
 
 ## Global controls
 
@@ -140,7 +140,7 @@ Pick a skin from the menu in the header: **Midnight**, **Daylight**, **Ocean**, 
 
 - **New detection:** per node, a gain set by the node's height (up = boost, down = cut transients), Attack Time, Release and Threshold (dB).
 - **Spectral nodes:** up to 8 nodes shape the Spectral engine region by region, with a Level/Flux detector.
-- **Threshold bars** on the analyzer: one per node, draggable, reaching into the body below 0 dB (threshold range −24 to +24 dB).
+- **Threshold bands** on the analyzer: one translucent band per node behind its Q shape, draggable, reaching into the body below 0 dB (threshold range −24 to +24 dB).
 - **Neutral by default:** no nodes at start, and new nodes at 0 dB. Nothing outside a node is processed.
 - **Bypass on the node:** power icon, Alt/Option-click, right-click menu or the ACTIVE button. Switching is click-free.
 - **Skins** and **undo / redo**.

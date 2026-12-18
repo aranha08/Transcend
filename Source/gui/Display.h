@@ -13,10 +13,10 @@
                  double-click empty space = add a node, double-click a node = remove it,
                  Alt/Option-click a node or click the power icon on its label = bypass / activate,
                  right-click a node = menu (active, cut / boost, remove).
-      Threshold bars: one per node over its region, riding on the region's body level,
-                 threshold dB above it (below 0 dB the bar goes into the body). Drag it up or
-                 down (0.1 dB steps, Shift = fine), double-click = default. A linked node's bar
-                 moves the global threshold. Dashed: where Adapt has moved it.
+      Threshold bands: one translucent band per node, behind its Q shape and fading with its
+                 bell, from the region's body level to the threshold (below 0 dB it hangs into the
+                 body). Drag anywhere on it (0.1 dB steps, Shift = fine); double-click its edge line
+                 = default. A linked node's band moves the global threshold.
 */
 class Display : public juce::Component, private juce::Timer
 {
@@ -70,6 +70,9 @@ private:
     juce::String thrId (int i) const { return pv (nid (i, "link")) > 0.5f ? pid::thresh : nid (i, "thr"); }
     juce::Range<float> nodeSpan (int i) const; // x range of the node's region (half-height width)
     float barY (int i, float thrDb) const;
+    /** The threshold band of node i: between the region's body level and the threshold, as far as the bell reaches. */
+    struct Band { float f0 = 1000.0f, q = 1.0f, x0 = 0.0f, x1 = 0.0f, thr = 0.0f, yThr = 0.0f, top = 0.0f, bottom = 0.0f; };
+    Band thresholdBand (int i) const;
     int hitThreshold (juce::Point<float>) const;
     void paintThresholds (juce::Graphics&);
 

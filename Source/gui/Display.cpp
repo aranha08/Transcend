@@ -363,7 +363,7 @@ void Display::paintNodes (Graphics& g, bool spectral)
 
     g.setColour (sk.screenDim);
     g.setFont (panelFont (11.0f, false));
-    g.drawText ("drag: frequency, up / down: gain (Shift = fine)   wheel: Q   double-click: add / remove node   Alt-click or power icon: bypass   right-click: menu   bar: threshold",
+    g.drawText ("drag: frequency, up / down: gain (Shift = fine)   wheel: Q   double-click: add / remove node   Alt-click or power icon: bypass   right-click: menu   band: threshold (drag)",
                 plot.reduced (8.0f, 6.0f), Justification::topLeft);
 
     // nothing placed yet: the plugin passes audio through untouched
@@ -420,14 +420,37 @@ float Display::barY (int i, float thrDb) const
     return jlimit (plot.getY() + 2.0f, plot.getBottom() - 2.0f, yForSpec (bodyDisp[(size_t) i] + thrDb));
 }
 
+Display::Band Display::thresholdBand (int i) const
+{
+    Band b;
+    b.f0 = pv (nid (i, "freq"));
+    b.q = jmax (0.05f, pv (nid (i, "q")));
+    // the band reaches as far as the node's bell is visible (weight >= 5 %), and fades with it
+    const float bwOct = 2.0f / std::log (2.0f) * std::asinh (1.0f / (2.0f * b.q));
+    const float reach = 2.45f * bwOct / 2.3548f; // octaves to weight 0.05
+    b.x0 = xForFreq (b.f0 * std::pow (2.0f, -reach));
+    b.x1 = jmax (b.x0 + 8.0f, xForFreq (b.f0 * std::pow (2.0f, reach)));
+    b.thr = pv (thrId (i));
+    b.yThr = barY (i, b.thr);
+    const float yBody = barY (i, 0.0f);
+    b.top = jmin (b.yThr, yBody);
+    b.bottom = jmax (b.yThr, yBody);
+    if (b.bottom - b.top < 3.0f) { b.top -= 1.5f; b.bottom += 1.5f; }
+    return b;
+}
+
 int Display::hitThreshold (Point<float> p) const
 {
-    // the selected node first, so overlapping bars stay reachable
+    // the selected node first, so overlapping bands stay reachable
     for (int k = -1; k < pid::numNodes; ++k)
     {
         const int i = k < 0 ? selectedNode : k;
         if (i < 0 || ! placed (i)) continue;
-        if (nodeSpan (i).expanded (4.0f).contains (p.x) && std::abs (p.y - barY (i, pv (thrId (i)))) < 6.0f)
+        const auto b = thresholdBand (i);
+        if (p.x < b.x0 || p.x > b.x1) continue;
+        // grab anywhere on the band where it is clearly visible, or near its edge line
+        if (tr::nodeWeight (freqForX (p.x), b.f0, b.q) < 0.25f) continue;
+        if (p.y >= b.top - 6.0f && p.y <= b.bottom + 6.0f)
             return i;
     }
     return -1;
@@ -438,43 +461,59 @@ void Display::paintThresholds (Graphics& g)
     const auto& sk = skinOf (*this);
     for (int k = 0; k <= pid::numNodes; ++k)
     {
-        // the selected node's bar last, on top
+        // the selected node's band last, on top of the other bands (all are behind the Q shapes)
         const int i = k < pid::numNodes ? (k == selectedNode ? -1 : k) : selectedNode;
         if (i < 0 || ! placed (i)) continue;
         const bool sel = i == selectedNode, on = active (i);
         const bool hot = i == hoverThr || (drag == Drag::threshold && dragIndex == i);
-        const auto span = nodeSpan (i);
-        const float thr = pv (thrId (i));
-        const float y = barY (i, thr);
+        const auto b = thresholdBand (i);
         const auto accent = pv (nid (i, "gain")) > 0.0f ? sk.boost : sk.cut;
         const auto c = on ? accent : sk.screenDim;
+        const float fill = ! on ? 0.10f : (hot ? 0.42f : (sel ? 0.32f : 0.20f));
+        const float edge = ! on ? 0.40f : (hot ? 1.0f : (sel ? 0.9f : 0.65f));
+        const float edgeH = hot ? 2.5f : 1.8f;
+
+        // translucent band between the region's body level and the threshold, fading sideways with
+        // the node's bell and downwards from the threshold edge (the part you drag) to the body
+        const float h = b.bottom - b.top;
+        const bool hangsDown = b.yThr <= b.top + 0.5f; // threshold above the body
+        for (float x = b.x0; x < b.x1; x += 2.0f)
+        {
+            const float w = tr::nodeWeight (freqForX (x + 1.0f), b.f0, b.q);
+            if (w < 0.05f) continue;
+            for (int part = 0; part < 4; ++part) // four steps, densest at the threshold edge
+            {
+                const float y0 = b.top + h * (float) part / 4.0f;
+                const int fromEdge = hangsDown ? part : 3 - part;
+                g.setColour (c.withAlpha (fill * w * (1.0f - 0.2f * (float) fromEdge)));
+                g.fillRect (x, y0, 2.0f, h / 4.0f);
+            }
+            g.setColour (c.withAlpha (edge * w));
+            g.fillRect (x, b.yThr - edgeH * 0.5f, 2.0f, edgeH);
+        }
 
         // where Adapt has moved the threshold (from the engine's detection history)
         float rv, effThr, gv;
         proc.scope (i).read (0, rv, effThr, gv);
-        if (on && std::abs (effThr - thr) > 0.05f)
+        if (on && std::abs (effThr - b.thr) > 0.05f)
         {
             const float ya = barY (i, effThr);
             const float dashes[] = { 4.0f, 3.0f };
+            const auto span = nodeSpan (i);
             g.setColour (c.withAlpha (0.7f));
             g.drawDashedLine (Line<float> (span.getStart(), ya, span.getEnd(), ya), dashes, 2, 1.3f);
         }
 
-        g.setColour (c.withAlpha (hot ? 1.0f : (sel ? 0.95f : 0.6f)));
-        g.drawLine (span.getStart(), y, span.getEnd(), y, hot ? 3.0f : (sel ? 2.2f : 1.5f));
-        // end caps
-        g.drawLine (span.getStart(), y - 4.0f, span.getStart(), y + 4.0f, 1.5f);
-        g.drawLine (span.getEnd(), y - 4.0f, span.getEnd(), y + 4.0f, 1.5f);
-
-        if (sel || hot) // the selected node's bar, or a bar while hovered or dragged
+        if (sel || hot) // the selected node's threshold, or a band while hovered or dragged
         {
             const bool linked = pv (nid (i, "link")) > 0.5f;
-            const String t = "THR " + fmt::db (thr) + (linked ? " (GLOBAL)" : "");
-            // at the bar's right end, away from the node's own label above its handle
+            const String t = "THR " + fmt::db (b.thr) + (linked ? " (GLOBAL)" : "");
+            // at the right end of the band's core, away from the node's own label above its handle
+            const auto span = nodeSpan (i);
             const float w = linked ? 136.0f : 88.0f;
-            auto box = Rectangle<float> (w, 16.0f).withPosition (span.getEnd() - w, y - 19.0f).constrainedWithin (plot);
+            auto box = Rectangle<float> (w, 16.0f).withPosition (span.getEnd() - w, b.yThr - 19.0f).constrainedWithin (plot);
             if (labelShown (i) && box.intersects (labelBox (i)))
-                box = box.withY (y + 4.0f).constrainedWithin (plot); // below the bar if the node's label is in the way
+                box = box.withY (b.yThr + 4.0f).constrainedWithin (plot); // below the edge if the node's label is in the way
             g.setColour (sk.lcd.withAlpha (0.85f));
             g.fillRoundedRectangle (box, 3.0f);
             g.setColour (sk.lcdText);
@@ -665,7 +704,7 @@ void Display::mouseDoubleClick (const MouseEvent& e)
     if (engine != pid::nodes && engine != pid::spectral) return;
     const int n = hitNode (e.position);
     if (n < 0)
-        if (const int t = hitThreshold (e.position); t >= 0)
+        if (const int t = hitThreshold (e.position); t >= 0 && std::abs (e.position.y - thresholdBand (t).yThr) < 6.0f)
         {
             if (auto* p = param (thrId (t)))
             {
