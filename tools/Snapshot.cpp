@@ -99,6 +99,59 @@ private:
             if (shots == 1) // Spectral: also show a node's details with the mouse resting on node 2
                 if (auto* d = findDisplay (editor.get()))
                 {
+                    // node drag checks, with simulated mouse events on node 2 (6 kHz, -10 dB)
+                    {
+                        auto pv = [this] (const char* n) { return proc->apvts.getRawParameterValue (pid::snode (1, n))->load(); };
+                        const auto plot = d->getLocalBounds().toFloat().reduced (1.0f).withTrimmedBottom (18.0f).withTrimmedRight (34.0f);
+                        auto handle = [&]
+                        {
+                            return Point<float> (plot.getX() + plot.getWidth() * std::log (pv ("freq") / 20.0f) / std::log (1000.0f),
+                                                 plot.getCentreY() - pv ("gain") / 24.0f * plot.getHeight() * 0.44f);
+                        };
+                        auto ev = [&] (Point<float> at, ModifierKeys mods)
+                        {
+                            return MouseEvent (Desktop::getInstance().getMainMouseSource(), at, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                               d, d, Time::getCurrentTime(), at, Time::getCurrentTime(), 1, false);
+                        };
+                        const auto lmb = ModifierKeys (ModifierKeys::leftButtonModifier);
+                        auto report = [] (bool ok, const char* what) { std::printf ("%s %s\n", ok ? "PASS" : "FAIL", what); };
+
+                        const float f0 = pv ("freq"), g0 = pv ("gain");
+                        const auto grab = handle() + Point<float> (6.0f, 4.0f); // off-centre
+                        d->mouseDown (ev (grab, lmb));
+                        d->mouseDrag (ev (grab, lmb));
+                        report (std::abs (pv ("freq") / f0 - 1.0f) < 0.002f && std::abs (pv ("gain") - g0) < 0.05f,
+                                "grab off-centre, no movement: the node doesn't jump");
+                        d->mouseDrag (ev (grab + Point<float> (-80.0f, -30.0f), lmb));
+                        report (handle().getDistanceFrom (grab + Point<float> (-80.0f, -30.0f) - Point<float> (6.0f, 4.0f)) < 1.5f,
+                                "drag: the grabbed point follows the mouse (offset kept)");
+                        d->mouseUp (ev (grab + Point<float> (-80.0f, -30.0f), lmb));
+
+                        const float f1 = pv ("freq"), g1 = pv ("gain");
+                        const auto grab2 = handle();
+                        d->mouseDown (ev (grab2, lmb));
+                        d->mouseDrag (ev (grab2 + Point<float> (60.0f, 20.0f), ModifierKeys (ModifierKeys::leftButtonModifier | ModifierKeys::altModifier)));
+                        report (pv ("freq") > f1 * 1.05f && pv ("gain") == g1, "Alt-drag, mostly horizontal: frequency moves, gain stays exactly");
+                        d->mouseDrag (ev (grab2 + Point<float> (60.0f, 20.0f), lmb));
+                        const auto before = handle();
+                        d->mouseDrag (ev (grab2 + Point<float> (60.0f, 20.0f), ModifierKeys (ModifierKeys::leftButtonModifier | ModifierKeys::shiftModifier)));
+                        report (handle().getDistanceFrom (before) < 1.0f, "Shift pressed mid-drag: no jump");
+                        d->mouseUp (ev (grab2 + Point<float> (60.0f, 20.0f), lmb));
+                        // put node 2 back for the screenshots
+                        proc->apvts.getParameter (pid::snode (1, "freq"))->setValueNotifyingHost (proc->apvts.getParameter (pid::snode (1, "freq"))->convertTo0to1 (f0));
+                        proc->apvts.getParameter (pid::snode (1, "gain"))->setValueNotifyingHost (proc->apvts.getParameter (pid::snode (1, "gain"))->convertTo0to1 (g0));
+                        std::fflush (stdout);
+                    }
+                    // how long one repaint of the display takes (software renderer, 1x)
+                    Image tmp (Image::ARGB, d->getWidth(), d->getHeight(), true);
+                    const auto t0 = Time::getMillisecondCounterHiRes();
+                    for (int k = 0; k < 60; ++k) { Graphics tg (tmp); d->paintEntireComponent (tg, true); }
+                    std::printf ("display repaint: %.2f ms\n", (Time::getMillisecondCounterHiRes() - t0) / 60.0);
+                    Image tmp2 (Image::ARGB, d->getWidth() * 2, d->getHeight() * 2, true);
+                    const auto t1 = Time::getMillisecondCounterHiRes();
+                    for (int k = 0; k < 60; ++k) { Graphics tg (tmp2); tg.addTransform (AffineTransform::scale (2.0f)); d->paintEntireComponent (tg, true); }
+                    std::printf ("display repaint at 2x (Retina): %.2f ms\n", (Time::getMillisecondCounterHiRes() - t1) / 60.0);
+                    std::fflush (stdout);
                     // node 2: 6 kHz, -10 dB (the display's own mapping: log frequency, +-24 dB over 88 % of the height)
                     const auto plot = d->getLocalBounds().toFloat().reduced (1.0f).withTrimmedBottom (18.0f).withTrimmedRight (34.0f);
                     const Point<float> pos (plot.getX() + plot.getWidth() * std::log (6000.0f / 20.0f) / std::log (1000.0f),

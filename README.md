@@ -25,7 +25,7 @@ Double-click the display to add a node; double-click a node to remove it. Every 
 
 | Control | What it does |
 |---|---|
-| **Frequency**, **Q / Width** | Where the node acts and how wide. Drag the handle left / right (Shift = fine); mouse wheel = Q. Type exact values: `2500`, `2.5k`, `2.5 kHz`. |
+| **Frequency**, **Q / Width** | Where the node acts and how wide. Drag the handle left / right; mouse wheel = Q. The node keeps the point you grabbed (no jump), Shift = fine (also mid-drag), and Alt held while dragging moves it along one axis only. Type exact values: `2500`, `2.5k`, `2.5 kHz`. |
 | **Gain** (−24 to +24 dB) | The node's height on the analyzer, like an EQ: drag it up to boost the transients in its region, down to cut them. It clicks into 0 dB (untouched). Frequency and gain move in one drag, which is one undo step. Type an exact value in the GAIN box. |
 | **Attack Time** | How fast the gain reacts. |
 | **Release** | How fast the gain recovers. A long release holds the treatment. |

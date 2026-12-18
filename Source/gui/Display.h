@@ -8,7 +8,8 @@
 /**
     The central analyser: input/output spectrum plus an engine-specific editor.
       Nodes and Spectral nodes:
-                 drag a handle left / right for its frequency and up / down for its gain
+                 drag a handle (it keeps its grab point: no jump) left / right for its frequency
+                 and up / down for its gain; hold Alt while dragging to move along one axis only
                  (+ boosts transients, - cuts them; clicks into 0 dB; Shift = fine), wheel = Q,
                  double-click empty space = add a node, double-click a node = remove it,
                  Alt/Option-click a node or click the power icon on its label = bypass / activate,
@@ -100,5 +101,10 @@ private:
     juce::String dragParam;
     juce::Point<float> hoverPos;
     float dragStartNorm = 0.0f, dragStartX = 0.0f, dragStartGain = 0.0f, dragStartGainY = 0.0f;
+    // node drags: the grab point stays where it was clicked (no jump); Shift = fine; Alt held
+    // while dragging = move along one axis only (the one moved most), the other keeps its start value
+    juce::Point<float> grabOffset, dragOrigin;
+    float originFreq = 1000.0f, originGain = 0.0f;
+    bool lastFine = false;
     std::unique_ptr<UndoHistory::Group> dragGroup; // a node drag moves frequency and gain: one undo step
 };

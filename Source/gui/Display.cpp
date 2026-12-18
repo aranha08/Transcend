@@ -5,6 +5,10 @@ using namespace ui;
 
 namespace
 {
+// The display refreshes at 60 Hz. Its smoothing was tuned per frame at 40 Hz: perFrame() converts
+// those coefficients so the analyzer moves at the same speed per second at any refresh rate.
+constexpr int refreshHz = 60;
+inline float perFrame (float coefAt40Hz) { return 1.0f - std::pow (1.0f - coefAt40Hz, 40.0f / (float) refreshHz); }
 constexpr float fMin = 20.0f, fMax = 20000.0f;
 constexpr float gainRange = 24.0f;        // overlay: ±24 dB
 constexpr float specTop = 6.0f, specBottom = -90.0f;
@@ -15,7 +19,7 @@ Display::Display (TranscendProcessor& p) : proc (p)
     fftData.assign ((size_t) fftSize * 2, 0.0f);
     bodyDisp.fill (specBottom);
     setOpaque (true);
-    startTimerHz (40);
+    startTimerHz (refreshHz);
 }
 
 Display::~Display() { stopTimer(); }
@@ -92,7 +96,7 @@ void Display::timerCallback()
             // +4.5 dB/oct tilt (pivot 1 kHz) so a mix reads roughly flat
             const float db = Decibels::gainToDecibels (m * norm, -150.0f) + 4.5f * std::log2 (jmax (f0, 1.0f) / 1000.0f);
             float& d = dest[(size_t) x];
-            d = db > d ? d + (db - d) * 0.6f : jmax (db, d - 1.6f);
+            d = db > d ? d + (db - d) * perFrame (0.6f) : jmax (db, d - 1.6f * 40.0f / (float) refreshHz);
         }
     };
     if (! specIn.empty())
@@ -104,7 +108,7 @@ void Display::timerCallback()
     // gain overlays: fast attack, gentle release, so short transients stay visible
     auto follow = [] (float& d, float v)
     {
-        d = std::abs (v) > std::abs (d) ? v : d + (v - d) * 0.18f;
+        d = std::abs (v) > std::abs (d) ? v : d + (v - d) * perFrame (0.18f);
     };
     for (int i = 0; i < pid::numNodes; ++i) follow (nodeGainDisp[(size_t) i], proc.nodeMeter[(size_t) i].load());
 
@@ -120,7 +124,7 @@ void Display::timerCallback()
             for (int c = c0; c <= c1; ++c) acc += std::pow (10.0, specIn[(size_t) c] * 0.1);
             const float level = (float) (10.0 * std::log10 (acc / (double) (c1 - c0 + 1) + 1e-30));
             float& b = bodyDisp[(size_t) i];
-            b += (level - b) * (level > b ? 0.06f : 0.25f);
+            b += (level - b) * (level > b ? perFrame (0.06f) : perFrame (0.25f));
         }
     for (int i = 0; i < tr::SpectralEngine::displayPoints; ++i)
         follow (specGainDisp[(size_t) i], proc.spectral.display[(size_t) i].load());
@@ -477,20 +481,27 @@ void Display::paintThresholds (Graphics& g)
         // the node's bell and downwards from the threshold edge (the part you drag) to the body
         const float h = b.bottom - b.top;
         const bool hangsDown = b.yThr <= b.top + 0.5f; // threshold above the body
-        for (float x = b.x0; x < b.x1; x += 2.0f)
+        // one horizontal gradient per strip that follows the bell (stops every ~12 px): a handful of
+        // fills per node instead of hundreds of slices
+        auto bell = [&] (float alpha)
         {
-            const float w = tr::nodeWeight (freqForX (x + 1.0f), b.f0, b.q);
-            if (w < 0.05f) continue;
-            for (int part = 0; part < 4; ++part) // four steps, densest at the threshold edge
+            ColourGradient cg (c.withAlpha (0.0f), b.x0, 0.0f, c.withAlpha (0.0f), b.x1, 0.0f, false);
+            const int stops = jlimit (4, 64, (int) ((b.x1 - b.x0) / 12.0f));
+            for (int k = 1; k < stops; ++k)
             {
-                const float y0 = b.top + h * (float) part / 4.0f;
-                const int fromEdge = hangsDown ? part : 3 - part;
-                g.setColour (c.withAlpha (fill * w * (1.0f - 0.2f * (float) fromEdge)));
-                g.fillRect (x, y0, 2.0f, h / 4.0f);
+                const float x = b.x0 + (b.x1 - b.x0) * (float) k / (float) stops;
+                cg.addColour ((double) k / (double) stops, c.withAlpha (alpha * tr::nodeWeight (freqForX (x), b.f0, b.q)));
             }
-            g.setColour (c.withAlpha (edge * w));
-            g.fillRect (x, b.yThr - edgeH * 0.5f, 2.0f, edgeH);
+            return cg;
+        };
+        for (int part = 0; part < 4; ++part) // four steps, densest at the threshold edge
+        {
+            const int fromEdge = hangsDown ? part : 3 - part;
+            g.setGradientFill (bell (fill * (1.0f - 0.2f * (float) fromEdge)));
+            g.fillRect (Rectangle<float> (b.x0, b.top + h * (float) part / 4.0f, b.x1 - b.x0, h / 4.0f));
         }
+        g.setGradientFill (bell (edge));
+        g.fillRect (Rectangle<float> (b.x0, b.yThr - edgeH * 0.5f, b.x1 - b.x0, edgeH));
 
         // where Adapt has moved the threshold (from the engine's detection history)
         float rv, effThr, gv;
@@ -571,6 +582,8 @@ void Display::showNodeMenu (int i)
 
 void Display::mouseMove (const MouseEvent& e)
 {
+    const int wasNode = hoverNode, wasThr = hoverThr, wasLabel = labelNode;
+    const auto repaintIfChanged = [&] { if (hoverNode != wasNode || hoverThr != wasThr || labelNode != wasLabel) repaint(); };
     const int engine = (int) pv (pid::engine);
     const bool hasNodes = true;
     juce::ignoreUnused (engine);
@@ -588,6 +601,7 @@ void Display::mouseMove (const MouseEvent& e)
                     : hoverNode >= 0 ? MouseCursor::DraggingHandCursor
                     : hoverThr >= 0  ? MouseCursor::UpDownResizeCursor
                                      : MouseCursor::NormalCursor);
+    repaintIfChanged(); // hover feedback at once, not at the next timer tick
 }
 
 void Display::mouseExit (const MouseEvent&) { hoverNode = hoverThr = labelNode = -1; hoverPos = {}; }
@@ -621,7 +635,12 @@ void Display::mouseDown (const MouseEvent& e)
             // frequency and gain move together: one undo step
             dragGroup = std::make_unique<UndoHistory::Group> (proc.undo, "Move Node " + String (n + 1));
             if (auto* gp = param (nid (n, "gain"))) gp->beginChangeGesture();
-            dragStartGain = pv (nid (n, "gain"));
+            grabOffset = e.position - handlePos (n);
+            dragOrigin = e.position;
+            originFreq = pv (nid (n, "freq"));
+            originGain = pv (nid (n, "gain"));
+            lastFine = e.mods.isShiftDown();
+            dragStartGain = originGain;
             dragStartGainY = e.position.y;
         }
         else if (const int t = hitThreshold (e.position); t >= 0)
@@ -658,32 +677,59 @@ void Display::mouseDrag (const MouseEvent& e)
         const float db = jlimit (-24.0f, 24.0f, dragStartDb + (dragStartY - e.position.y) * perPixel);
         p->setValueNotifyingHost (p->convertTo0to1 (p->getNormalisableRange().snapToLegalValue (db)));
         if (e.mods.isShiftDown()) { dragStartDb = pv (dragParam); dragStartY = e.position.y; }
+        repaint();
         return;
     }
 
-    float f;
-    if (e.mods.isShiftDown())
+    auto* gp = param (nid (dragIndex, "gain"));
+    const bool fine = e.mods.isShiftDown();
+    if (fine != lastFine)
     {
-        // fine: 1/10 of the normal travel, relative to where the drag started
-        const float startF = p->convertFrom0to1 (dragStartNorm);
-        f = startF * std::pow (fMax / fMin, (e.position.x - dragStartX) / plot.getWidth() * 0.1f);
+        // Shift pressed or released mid-drag: carry on from where the node is, without a jump
+        grabOffset = e.position - handlePos (dragIndex);
+        dragStartNorm = p->getValue();
+        dragStartX = e.position.x;
+        dragStartGain = pv (nid (dragIndex, "gain"));
+        dragStartGainY = e.position.y;
+        lastFine = fine;
+    }
+
+    float f, gdb;
+    if (fine)
+    {
+        // 1/10 of the normal travel, relative to the last position
+        f = p->convertFrom0to1 (dragStartNorm) * std::pow (fMax / fMin, (e.position.x - dragStartX) / plot.getWidth() * 0.1f);
+        gdb = dragStartGain + (gainForY (e.position.y) - gainForY (dragStartGainY)) * 0.1f;
     }
     else
-        f = freqForX (e.position.x);
+    {
+        // the point that was grabbed follows the mouse (no jump to the node's centre)
+        const auto target = e.position - grabOffset;
+        f = freqForX (target.x);
+        gdb = gainForY (target.y);
+    }
+
+    // Alt held while dragging: one axis only (the one moved most since the click)
+    if (e.mods.isAltDown())
+    {
+        const auto moved = e.position - dragOrigin;
+        if (std::abs (moved.x) >= std::abs (moved.y)) gdb = originGain;
+        else f = originFreq;
+    }
 
     p->setValueNotifyingHost (p->convertTo0to1 (jlimit (fMin, fMax, f)));
-
-    // up / down: the node's gain (+ boost, - cut transients); clicks into 0 dB
-    if (auto* gp = param (nid (dragIndex, "gain")))
+    if (gp != nullptr)
     {
-        float gdb = e.mods.isShiftDown() ? dragStartGain + (gainForY (e.position.y) - gainForY (dragStartGainY)) * 0.1f
-                                         : gainForY (e.position.y);
         gdb = jlimit (-gainRange, gainRange, gdb);
-        if (std::abs (gdb) < 0.4f) gdb = 0.0f;
+        if (std::abs (gdb) < 0.4f) gdb = 0.0f; // clicks into 0 dB
         gp->setValueNotifyingHost (gp->convertTo0to1 (gdb));
-        if (e.mods.isShiftDown()) { dragStartGain = gdb; dragStartGainY = e.position.y; }
     }
-    if (e.mods.isShiftDown()) { dragStartNorm = p->getValue(); dragStartX = e.position.x; }
+    if (fine)
+    {
+        dragStartNorm = p->getValue(); dragStartX = e.position.x;
+        dragStartGain = pv (nid (dragIndex, "gain")); dragStartGainY = e.position.y;
+    }
+    repaint(); // follow the mouse at once, not at the next timer tick
 }
 
 void Display::mouseUp (const MouseEvent&)
