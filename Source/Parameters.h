@@ -1,6 +1,7 @@
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <optional>
 
 namespace pid
 {
@@ -42,13 +43,76 @@ inline juce::String hz (float v)
     return juce::String (v, 2) + " Hz";
 }
 
-/** Accepts "1234", "1234 Hz", "1.5k", "1.5 kHz". */
-inline float parseHz (const juce::String& t)
+/** What a typed value means, beyond the number itself. */
+enum class Unit { plain, hz, ms, db };
+
+/** A note name as a frequency: "A4" = 440 Hz, "C#2", "Bb3", "F#1-20" (cents). Nothing if not a note. */
+inline std::optional<float> parseNote (const juce::String& text)
 {
-    auto s = t.trim().toLowerCase();
-    const bool k = s.containsChar ('k');
-    float v = s.retainCharacters ("0123456789.-").getFloatValue();
-    return k ? v * 1000.0f : v;
+    const auto s = text.trim().removeCharacters (" ");
+    if (s.isEmpty()) return std::nullopt;
+    static const int semis[] = { 9, 11, 0, 2, 4, 5, 7 }; // A B C D E F G
+    const auto first = juce::CharacterFunctions::toUpperCase (s[0]);
+    if (first < 'A' || first > 'G') return std::nullopt;
+    int semi = semis[first - 'A'], i = 1;
+    if (i < s.length() && (s[i] == '#' || s[i] == 0x266F)) { ++semi; ++i; }
+    else if (i < s.length() && (s[i] == 'b' || s[i] == 0x266D)) { --semi; ++i; }
+    int j = i;
+    if (j < s.length() && s[j] == '-') ++j;
+    if (j >= s.length() || ! juce::CharacterFunctions::isDigit (s[j])) return std::nullopt; // an octave is required
+    while (j < s.length() && juce::CharacterFunctions::isDigit (s[j])) ++j;
+    const int octave = s.substring (i, j).getIntValue();
+    float cents = 0.0f;
+    if (j < s.length())
+    {
+        if ((s[j] != '+' && s[j] != '-') || ! s.substring (j + 1).containsOnly ("0123456789.")) return std::nullopt;
+        cents = s.substring (j).getFloatValue();
+    }
+    const float midi = (float) ((octave + 1) * 12 + semi) + cents * 0.01f;
+    return 440.0f * std::pow (2.0f, (midi - 69.0f) / 12.0f);
+}
+
+/**
+    Reads a typed value: "2500", "2.5k", "2.5 kHz", "-6 dB", "−6" (typographic minus), "4,5"
+    (decimal comma; "2,500" with exactly three digits after the comma is a thousands separator),
+    "0.25 s" (seconds, for times), and note names for frequencies ("A4", "C#2+13").
+    Nothing if the text holds no number.
+*/
+inline std::optional<float> parseValue (const juce::String& text, Unit unit)
+{
+    auto s = text.trim().replace (juce::String::charToString (0x2212), "-").replace (juce::String::charToString (0x2013), "-");
+    if (unit == Unit::hz)
+        if (auto note = parseNote (s)) return note;
+
+    // the first number in the text: sign, digits, and '.' or ',' separators
+    int start = -1;
+    for (int i = 0; i < s.length(); ++i)
+    {
+        const auto ch = s[i];
+        const bool digitNext = i + 1 < s.length() && (juce::CharacterFunctions::isDigit (s[i + 1]) || s[i + 1] == '.' || s[i + 1] == ',');
+        if (juce::CharacterFunctions::isDigit (ch) || ((ch == '-' || ch == '+' || ch == '.' || ch == ',') && digitNext)) { start = i; break; }
+    }
+    if (start < 0) return std::nullopt;
+    int end = start + 1;
+    while (end < s.length() && (juce::CharacterFunctions::isDigit (s[end]) || s[end] == '.' || s[end] == ',')) ++end;
+    auto num = s.substring (start, end);
+    const auto rest = s.substring (end).trim().toLowerCase();
+
+    if (num.containsChar (','))
+    {
+        const int comma = num.lastIndexOfChar (',');
+        const auto after = num.substring (comma + 1);
+        const auto intPart = num.substring (0, comma).retainCharacters ("0123456789");
+        const bool thousands = num.containsChar ('.') // "2,500.5": comma groups thousands
+                            || (after.length() == 3 && after.containsOnly ("0123456789") && intPart.isNotEmpty() && intPart != "0");
+        num = thousands ? num.removeCharacters (",") : num.replaceCharacter (',', '.');
+    }
+    if (! num.containsAnyOf ("0123456789")) return std::nullopt;
+    float v = num.getFloatValue();
+
+    if (unit == Unit::hz && rest.startsWithChar ('k')) v *= 1000.0f;
+    if (unit == Unit::ms && rest.startsWithChar ('s')) v *= 1000.0f; // "s", "sec": seconds
+    return v;
 }
 
 inline juce::String db (float v)
@@ -86,16 +150,22 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
     using namespace juce;
     std::vector<std::unique_ptr<RangedAudioParameter>> p;
 
+    // every float parameter reads typed text with fmt::parseValue; text without a number keeps the current value
     auto fl = [&] (const String& id, const String& name, NormalisableRange<float> r, float def,
-                   std::function<String (float)> toText, std::function<float (const String&)> fromText = nullptr,
-                   bool automatable = true)
+                   std::function<String (float)> toText, fmt::Unit unit, bool automatable = true)
     {
+        auto self = std::make_shared<AudioParameterFloat*> (nullptr);
         auto attr = AudioParameterFloatAttributes()
                         .withStringFromValueFunction ([toText] (float v, int) { return toText (v); })
+                        .withValueFromStringFunction ([unit, self, def] (const String& t)
+                        {
+                            if (auto v = fmt::parseValue (t, unit)) return *v;
+                            return *self != nullptr ? (*self)->get() : def;
+                        })
                         .withAutomatable (automatable);
-        if (fromText)
-            attr = attr.withValueFromStringFunction (fromText);
-        p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { id, 1 }, name, r, def, attr));
+        auto prm = std::make_unique<AudioParameterFloat> (ParameterID { id, 1 }, name, r, def, attr);
+        *self = prm.get();
+        p.push_back (std::move (prm));
     };
     auto ch = [&] (const String& id, const String& name, const StringArray& items, int def)
     { p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { id, 1 }, name, items, def)); };
@@ -106,13 +176,13 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
 
     // ---- global (the defaults are neutral: no node is placed, so a fresh instance changes nothing)
     ch (pid::engine, "Engine", pid::engineNames, pid::spectral);
-    fl (pid::attack, "Attack Time", ranges::attack(), ranges::attackDefault, fmt::ms);
-    fl (pid::release, "Release Time", ranges::release(), ranges::releaseDefault, fmt::ms);
-    fl (pid::thresh, "Threshold", ranges::thresh(), ranges::threshDefault, thrText);
-    fl (pid::adapt, "Adapt", ranges::pct(), 0.0f, fmt::pct);
-    fl (pid::look, "Lookahead", { 0.0f, 5.0f, 0.0f, 0.6f }, 1.0f, fmt::ms, nullptr, false);
-    fl (pid::mix, "Mix", { 0.0f, 100.0f }, 100.0f, fmt::pct);
-    fl (pid::output, "Output", { -24.0f, 24.0f }, 0.0f, fmt::db);
+    fl (pid::attack, "Attack Time", ranges::attack(), ranges::attackDefault, fmt::ms, fmt::Unit::ms);
+    fl (pid::release, "Release Time", ranges::release(), ranges::releaseDefault, fmt::ms, fmt::Unit::ms);
+    fl (pid::thresh, "Threshold", ranges::thresh(), ranges::threshDefault, thrText, fmt::Unit::db);
+    fl (pid::adapt, "Adapt", ranges::pct(), 0.0f, fmt::pct, fmt::Unit::plain);
+    fl (pid::look, "Lookahead", { 0.0f, 5.0f, 0.0f, 0.6f }, 1.0f, fmt::ms, fmt::Unit::ms, false);
+    fl (pid::mix, "Mix", { 0.0f, 100.0f }, 100.0f, fmt::pct, fmt::Unit::plain);
+    fl (pid::output, "Output", { -24.0f, 24.0f }, 0.0f, fmt::db, fmt::Unit::db);
     bo (pid::delta, "Delta", false);
     bo (pid::sidechain, "Sidechain", false);
     ch (pid::oversampling, "Oversampling", pid::osNames, 1);
@@ -127,19 +197,19 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
             const String n = prefix + String (i + 1) + " ";
             bo (id (i, "on"), n + "Placed", false);
             bo (id (i, "active"), n + "Active", true);
-            fl (id (i, "freq"), n + "Freq", freqRange(), freqs[i], fmt::hz, fmt::parseHz);
-            fl (id (i, "q"), n + "Q", { 0.2f, 18.0f, 0.0f, 0.4f }, 1.0f, [] (float v) { return String (v, 2); });
-            fl (id (i, "gain"), n + "Gain", ranges::gain(), 0.0f, fmt::db, [] (const String& t) { return t.retainCharacters ("0123456789.-+").getFloatValue(); });
+            fl (id (i, "freq"), n + "Freq", freqRange(), freqs[i], fmt::hz, fmt::Unit::hz);
+            fl (id (i, "q"), n + "Q", { 0.2f, 18.0f, 0.0f, 0.4f }, 1.0f, [] (float v) { return String (v, 2); }, fmt::Unit::plain);
+            fl (id (i, "gain"), n + "Gain", ranges::gain(), 0.0f, fmt::db, fmt::Unit::db);
             // "link" on = attack / release time, threshold and adapt follow the global values
             bo (id (i, "link"), n + "Link Dynamics", true);
-            fl (id (i, "att"), n + "Attack Time", ranges::attack(), ranges::attackDefault, fmt::ms);
-            fl (id (i, "rel"), n + "Release Time", ranges::release(), ranges::releaseDefault, fmt::ms);
-            fl (id (i, "thr"), n + "Threshold", ranges::thresh(), ranges::threshDefault, thrText);
-            fl (id (i, "adapt"), n + "Adapt", ranges::pct(), 0.0f, fmt::pct);
+            fl (id (i, "att"), n + "Attack Time", ranges::attack(), ranges::attackDefault, fmt::ms, fmt::Unit::ms);
+            fl (id (i, "rel"), n + "Release Time", ranges::release(), ranges::releaseDefault, fmt::ms, fmt::Unit::ms);
+            fl (id (i, "thr"), n + "Threshold", ranges::thresh(), ranges::threshDefault, thrText, fmt::Unit::db);
+            fl (id (i, "adapt"), n + "Adapt", ranges::pct(), 0.0f, fmt::pct, fmt::Unit::plain);
             if (spectral)
             {
                 ch (id (i, "det"), n + "Detector", pid::detectorNames, 1);
-                fl (id (i, "focus"), n + "Focus", ranges::pct(), 0.0f, fmt::pct);
+                fl (id (i, "focus"), n + "Focus", ranges::pct(), 0.0f, fmt::pct, fmt::Unit::plain);
             }
         }
     };

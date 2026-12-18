@@ -25,7 +25,7 @@ Double-click the display to add a node; double-click a node to remove it. Every 
 
 | Control | What it does |
 |---|---|
-| **Frequency**, **Q / Width** | Where the node acts and how wide. Drag the handle left / right; mouse wheel = Q. The node keeps the point you grabbed (no jump), Shift = fine (also mid-drag), and Alt held while dragging moves it along one axis only. Type exact values: `2500`, `2.5k`, `2.5 kHz`. |
+| **Frequency**, **Q / Width** | Where the node acts and how wide. Drag the handle left / right; mouse wheel = Q. The node keeps the point you grabbed (no jump), Shift = fine (also mid-drag), and Alt held while dragging moves it along one axis only. Type exact values: `2500`, `2.5k`, `2,5 kHz`, or a note: `A4`, `C#2`, `Bb3+13` (cents). |
 | **Gain** (−24 to +24 dB) | The node's height on the analyzer, like an EQ: drag it up to boost the transients in its region, down to cut them. It clicks into 0 dB (untouched). Frequency and gain move in one drag, which is one undo step. Type an exact value in the GAIN box. |
 | **Attack Time** | How fast the gain reacts. |
 | **Release** | How fast the gain recovers. A long release holds the treatment. |
@@ -76,6 +76,16 @@ Every node shows its threshold as a translucent band behind its Q shape. The ban
 | Delta | Listen only to what is being removed or added. |
 | Sidechain | Detect from the plugin's sidechain input instead of the main input. |
 | OS (Nodes) / FFT (Spectral) | Oversampling 1×/2×/4×/8× of the Nodes engine (detection always runs at the base rate), or the Spectral engine's FFT size. |
+
+### Typing values
+
+Click any value box (under a knob, or the GAIN box) and type. Every box reads the same way:
+
+- Units are optional: `250`, `250 ms`, `0.25 s` (seconds), `-6`, `-6 dB`, `50 %`, `2.5k`, `2.5 kHz`.
+- A decimal comma works: `4,5` = 4.5. A comma followed by exactly three digits groups thousands: `2,500` = 2500.
+- The typographic minus sign (`−6`, e.g. pasted from a document) means minus.
+- Frequencies also take note names: `A4` = 440 Hz, `C#2`, `Bb3`, with cents: `C#2+13`.
+- Out-of-range values are clamped. Text without a number leaves the value as it was.
 
 ### Undo / redo
 

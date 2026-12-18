@@ -616,5 +616,57 @@ int runProcessorTests()
         }
     }
 
+    // ---- typed values: what people type into the value boxes (knob readouts, GAIN box)
+    std::printf ("Typed values\n");
+    {
+        auto pp = std::make_unique<TranscendProcessor>();
+        struct Case { String id; String text; float expect; float tol; };
+        const String nf = pid::snode (0, "freq"), ng = pid::snode (0, "gain"), nq = pid::snode (0, "q");
+        const String minus = String::fromUTF8 ("\xe2\x88\x92"); // the typographic minus sign
+        const Case cases[] = {
+            // frequency
+            { nf, "2500", 2500.0f, 0.5f }, { nf, "2500 Hz", 2500.0f, 0.5f }, { nf, "2.5k", 2500.0f, 0.5f },
+            { nf, "2.5 kHz", 2500.0f, 0.5f }, { nf, "2.5KHZ", 2500.0f, 0.5f }, { nf, " 440 ", 440.0f, 0.1f },
+            { nf, "2,5k", 2500.0f, 0.5f },          // European decimal comma
+            { nf, "A4", 440.0f, 0.5f },              // note names, like Pro-Q
+            { nf, "C#2", 69.30f, 0.05f },
+            { nf, "Bb3", 233.08f, 0.05f },
+            { nf, "50000", 20000.0f, 0.5f },         // out of range: clamped
+            { nf, "5", 20.0f, 0.01f },
+            // node gain
+            { ng, "6", 6.0f, 0.01f }, { ng, "+6", 6.0f, 0.01f }, { ng, "-6", -6.0f, 0.01f }, { ng, "-6 dB", -6.0f, 0.01f },
+            { ng, minus + "6", -6.0f, 0.01f },       // typographic minus
+            { ng, "-4,5", -4.5f, 0.01f },            // decimal comma
+            { ng, "40", 24.0f, 0.01f }, { ng, "-40", -24.0f, 0.01f },
+            // threshold, times, Q, mix, output
+            { pid::thresh, "-6", -6.0f, 0.051f }, { pid::thresh, minus + "6 dB", -6.0f, 0.051f }, { pid::thresh, "3.14", 3.1f, 0.051f },
+            { pid::attack, "10", 10.0f, 0.01f }, { pid::attack, "10 ms", 10.0f, 0.01f }, { pid::attack, "0,5", 0.5f, 0.01f },
+            { pid::attack, "1 s", 100.0f, 0.01f },   // seconds: 1 s = 1000 ms, clamped to the 100 ms maximum
+            { pid::release, "0.25 s", 250.0f, 0.5f }, { pid::release, "250ms", 250.0f, 0.5f },
+            { nq, "4", 4.0f, 0.01f }, { nq, "0,7", 0.7f, 0.01f },
+            { pid::mix, "50", 50.0f, 0.01f }, { pid::mix, "50 %", 50.0f, 0.01f },
+            { pid::output, minus + "3", -3.0f, 0.01f }, { pid::output, "-3 dB", -3.0f, 0.01f },
+        };
+        int bad = 0;
+        String failed;
+        for (const auto& c : cases)
+        {
+            auto* prm = pp->apvts.getParameter (c.id);
+            const float got = prm->convertFrom0to1 (prm->getValueForText (c.text));
+            if (std::abs (got - c.expect) > c.tol)
+            {
+                ++bad;
+                failed << "\n      " << c.id << " \"" << c.text << "\" -> " << String (got, 3) << " (expected " << String (c.expect, 3) << ")";
+            }
+        }
+        check (bad == 0, String ((int) std::size (cases) - bad) + " of " + String ((int) std::size (cases)) + " typed values read as intended" + failed);
+
+        // nonsense must not move a parameter to a strange place: it keeps or resets sensibly
+        auto* f = pp->apvts.getParameter (nf);
+        const float before = f->convertFrom0to1 (f->getValue());
+        const float junk = f->convertFrom0to1 (f->getValueForText ("abc"));
+        check (std::abs (junk - before) < 0.5f, "frequency \"abc\" keeps the current value (got " + String (junk, 1) + " Hz, was " + String (before, 1) + " Hz)");
+    }
+
     return failures;
 }
