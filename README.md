@@ -79,7 +79,7 @@ Every node shows its threshold as a translucent band behind its Q shape. The ban
 
 ### Typing values
 
-Click any value box (under a knob, or the GAIN box) and type. Every box reads the same way:
+Click any value box (under a knob, or the GAIN box) and type. On the analyzer, double-click a value on a node's label (frequency, Q or gain) to type it right there: Enter applies, Esc cancels, Tab / Shift+Tab moves to the next / previous value, and each typed change is one undo step. Every box reads the same way:
 
 - Units are optional: `250`, `250 ms`, `0.25 s` (seconds), `-6`, `-6 dB`, `50 %`, `2.5k`, `2.5 kHz`.
 - A decimal comma works: `4,5` = 4.5. A comma followed by exactly three digits groups thousands: `2,500` = 2500.

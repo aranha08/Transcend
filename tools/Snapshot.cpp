@@ -142,6 +142,71 @@ private:
                         proc->apvts.getParameter (pid::snode (1, "gain"))->setValueNotifyingHost (proc->apvts.getParameter (pid::snode (1, "gain"))->convertTo0to1 (g0));
                         std::fflush (stdout);
                     }
+                    // typing values on a node's label (node 2): double-click a value, type, Enter / Tab / Esc
+                    {
+                        auto pv = [this] (const char* n) { return proc->apvts.getRawParameterValue (pid::snode (1, n))->load(); };
+                        auto report = [] (bool ok, const String& what) { std::printf ("%s %s\n", ok ? "PASS" : "FAIL", what.toRawUTF8()); };
+                        auto click2 = [&] (Point<float> at)
+                        {
+                            d->mouseMove (MouseEvent (Desktop::getInstance().getMainMouseSource(), at, {}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, d, d, Time::getCurrentTime(), at, Time::getCurrentTime(), 0, false));
+                            d->mouseDoubleClick (MouseEvent (Desktop::getInstance().getMainMouseSource(), at, ModifierKeys (ModifierKeys::leftButtonModifier), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, d, d, Time::getCurrentTime(), at, Time::getCurrentTime(), 2, false));
+                        };
+                        auto textEditor = [&]() -> TextEditor*
+                        {
+                            for (auto* c : d->getChildren()) if (auto* t = dynamic_cast<TextEditor*> (c); t != nullptr && t->isVisible()) return t;
+                            return nullptr;
+                        };
+                        // Enter / Esc reach a JUCE TextEditor's callbacks asynchronously (via the message loop): call
+                        // them the way that loop would; Tab is handled synchronously by the field's own key handler
+                        auto type = [&] (const String& text, int key, ModifierKeys mods = {})
+                        {
+                            if (auto* t = textEditor())
+                            {
+                                t->setText (text, false);
+                                if (key == KeyPress::returnKey) { if (t->onReturnKey) t->onReturnKey(); }
+                                else if (key == KeyPress::escapeKey) { if (t->onEscapeKey) t->onEscapeKey(); }
+                                else t->keyPressed (KeyPress (key, mods, 0));
+                            }
+                        };
+                        const float g0 = pv ("gain"), f0 = pv ("freq"), q0 = pv ("q");
+                        d->selectedNode = 1;
+
+                        click2 (d->labelField (1, Display::gainField).getCentre());
+                        report (textEditor() != nullptr && d->isEditing(), "double-click the gain on the label: a text field opens");
+                        type ("-4,5", KeyPress::returnKey);
+                        report (std::abs (pv ("gain") + 4.5f) < 0.01f && ! d->isEditing(), "type -4,5 + Enter: gain = " + String (pv ("gain"), 2) + " dB");
+
+                        click2 (d->labelField (1, Display::freqField).getCentre());
+                        type ("A4", KeyPress::tabKey);
+                        report (std::abs (pv ("freq") - 440.0f) < 0.5f && d->isEditing(), "type A4 + Tab: frequency = " + String (pv ("freq"), 1) + " Hz, next field open");
+                        type ("2", KeyPress::returnKey);
+                        report (std::abs (pv ("q") - 2.0f) < 0.01f, "Tab went to Q, type 2 + Enter: Q = " + String (pv ("q"), 2));
+
+                        const float qBefore = pv ("q");
+                        click2 (d->labelField (1, Display::qField).getCentre());
+                        type ("9", KeyPress::escapeKey);
+                        report (pv ("q") == qBefore && ! d->isEditing(), "type 9 + Esc: Q unchanged");
+
+                        click2 (d->labelField (1, Display::gainField).getCentre());
+                        type ("abc", KeyPress::returnKey);
+                        report (std::abs (pv ("gain") + 4.5f) < 0.01f, "type abc + Enter: gain unchanged");
+
+                        proc->undo.undo(); // the last change was typing Q = 2
+                        report (std::abs (pv ("q") - q0) < 0.01f, "undo after typing Q: Q back to " + String (pv ("q"), 2));
+                        for (auto [id, v] : { std::pair { "freq", f0 }, std::pair { "gain", g0 }, std::pair { "q", q0 } })
+                            proc->apvts.getParameter (pid::snode (1, id))->setValueNotifyingHost (proc->apvts.getParameter (pid::snode (1, id))->convertTo0to1 (v));
+                        // a picture of typing: the frequency field open on node 2, with the mouse on its label
+                        click2 (d->labelField (1, Display::freqField).getCentre());
+                        {
+                            auto typing = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);
+                            FileOutputStream ts (outDir.getChildFile ("gui_typing.png"));
+                            ts.setPosition (0);
+                            ts.truncate();
+                            PNGImageFormat().writeImageToStream (typing, ts);
+                        }
+                        type ("", KeyPress::escapeKey);
+                        std::fflush (stdout);
+                    }
                     // how long one repaint of the display takes (software renderer, 1x)
                     Image tmp (Image::ARGB, d->getWidth(), d->getHeight(), true);
                     const auto t0 = Time::getMillisecondCounterHiRes();

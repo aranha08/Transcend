@@ -215,7 +215,7 @@ bool Display::labelShown (int i) const
     // details for the selected node (they move when another node is selected), and for a node
     // while the mouse is on it (or on its label) or while it is dragged. Every node's region and
     // live processing stay drawn either way.
-    return i >= 0 && placed (i) && (i == selectedNode || i == labelNode || (drag == Drag::node && dragIndex == i));
+    return i >= 0 && placed (i) && (i == selectedNode || i == labelNode || i == editNode || (drag == Drag::node && dragIndex == i));
 }
 
 Rectangle<float> Display::labelBox (int i) const
@@ -231,6 +231,82 @@ Point<float> Display::handlePos (int i) const
 float Display::gainForY (float y) const
 {
     return (plot.getCentreY() - y) / (plot.getHeight() * 0.44f) * gainRange;
+}
+
+String Display::fieldParam (int node, int field) const
+{
+    return nid (node, field == freqField ? "freq" : (field == qField ? "q" : "gain"));
+}
+
+String Display::fieldText (int node, int field) const
+{
+    if (field == freqField) return fmt::hz (pv (nid (node, "freq")));
+    if (field == qField) return String (pv (nid (node, "q")), 2);
+    return fmt::db (pv (nid (node, "gain")));
+}
+
+Rectangle<float> Display::labelField (int node, int field) const
+{
+    // laid out like the label reads: "<freq>  Q <q>  <gain>", centred after the power icon
+    auto box = labelBox (node);
+    box.removeFromLeft (20.0f);
+    box.removeFromRight (4.0f);
+    const auto font = monoFont (12.0f);
+    auto width = [&font] (const String& t) { return font.getStringWidthFloat (t); };
+    const float wf = width (fieldText (node, freqField)), wq = width (fieldText (node, qField)), wg = width (fieldText (node, gainField));
+    const float s1 = width ("  Q "), s2 = width ("  ");
+    float x = box.getCentreX() - (wf + s1 + wq + s2 + wg) * 0.5f;
+    const float xs[] = { x, x + wf + s1, x + wf + s1 + wq + s2 };
+    const float ws[] = { wf, wq, wg };
+    return { xs[field], box.getY(), ws[field], box.getHeight() };
+}
+
+void Display::startEdit (int node, int field)
+{
+    const auto& sk = skinOf (*this);
+    editNode = node;
+    editField = (field + numFields) % numFields;
+    fieldEditor.setFont (monoFont (12.0f));
+    fieldEditor.setJustification (Justification::centred);
+    fieldEditor.setColour (TextEditor::backgroundColourId, sk.lcd);
+    fieldEditor.setColour (TextEditor::textColourId, sk.lcdText);
+    fieldEditor.setColour (TextEditor::outlineColourId, sk.lcdText.withAlpha (0.6f));
+    fieldEditor.setColour (TextEditor::focusedOutlineColourId, sk.lcdText);
+    fieldEditor.setColour (TextEditor::highlightColourId, sk.cut.withAlpha (0.45f));
+    fieldEditor.setIndents (2, 1);
+    fieldEditor.onReturnKey = [this] { finishEdit (true); };
+    fieldEditor.onEscapeKey = [this] { finishEdit (false); };
+    fieldEditor.onFocusLost = [this] { finishEdit (true); };
+    fieldEditor.onTab = [this] (bool forward)
+    {
+        const int node = editNode, next = editField + (forward ? 1 : -1);
+        finishEdit (true);
+        if (node >= 0 && placed (node)) startEdit (node, next);
+    };
+    const auto r = labelField (editNode, editField);
+    fieldEditor.setBounds (r.withSizeKeepingCentre (jmax (r.getWidth() + 12.0f, 64.0f), r.getHeight() - 2.0f).toNearestInt());
+    fieldEditor.setText (fieldText (editNode, editField), false);
+    if (! fieldEditor.isShowing()) addAndMakeVisible (fieldEditor);
+    fieldEditor.setVisible (true);
+    fieldEditor.grabKeyboardFocus();
+    fieldEditor.selectAll();
+    repaint();
+}
+
+void Display::finishEdit (bool commit)
+{
+    if (editNode < 0) return;
+    const int node = editNode, field = editField;
+    editNode = -1; // first: hiding the editor loses focus, which calls this again
+    if (commit && placed (node))
+        if (auto* p = param (fieldParam (node, field)))
+        {
+            const auto text = fieldEditor.getText();
+            if (text.trim().isNotEmpty())
+                setParam (fieldParam (node, field), p->convertFrom0to1 (p->getValueForText (text))); // one undo step
+        }
+    fieldEditor.setVisible (false);
+    repaint();
 }
 
 float Display::specGainAt (float f) const
@@ -359,10 +435,24 @@ void Display::paintNodes (Graphics& g, bool spectral)
         g.strokePath (pw, PathStrokeType (1.6f, PathStrokeType::curved, PathStrokeType::rounded));
         g.drawLine (ic.x, ic.y - ir - 0.5f, ic.x, ic.y + 0.5f, 1.6f);
 
-        const String t = fmt::hz (pv (nid (i, "freq"))) + "  Q " + String (pv (nid (i, "q")), 2) + "  " + fmt::db (pv (nid (i, "gain")));
-        g.setColour (on ? sk.lcdText : sk.lcdText.withAlpha (0.5f));
+        // the values, each one editable (double-click): a faint highlight under the mouse
         g.setFont (monoFont (12.0f));
-        g.drawText (t, box.withTrimmedRight (4.0f), Justification::centred);
+        const auto textCol = on ? sk.lcdText : sk.lcdText.withAlpha (0.5f);
+        for (int f = 0; f < numFields; ++f)
+        {
+            const auto r = labelField (i, f);
+            if (i == editNode && f == editField) continue; // the text field is on top
+            if (r.expanded (2.0f, 1.0f).contains (hoverPos))
+            {
+                g.setColour (sk.lcdText.withAlpha (0.14f));
+                g.fillRoundedRectangle (r.expanded (2.0f, -2.0f), 2.0f);
+            }
+            g.setColour (textCol);
+            g.drawText (fieldText (i, f), r, Justification::centred, false);
+        }
+        g.setColour (textCol.withAlpha (textCol.getFloatAlpha() * 0.7f));
+        const float cw = monoFont (12.0f).getStringWidthFloat ("Q"); // monospaced: "  Q <q>"
+        g.drawText ("Q", labelField (i, qField).withX (labelField (i, qField).getX() - 2.0f * cw).withWidth (cw), Justification::centred, false);
     }
 
     g.setColour (sk.screenDim);
@@ -602,6 +692,7 @@ void Display::mouseMove (const MouseEvent& e)
                     : hoverThr >= 0  ? MouseCursor::UpDownResizeCursor
                                      : MouseCursor::NormalCursor);
     repaintIfChanged(); // hover feedback at once, not at the next timer tick
+    if (labelShown (labelNode) || labelShown (selectedNode)) repaint(); // field highlights follow the mouse
 }
 
 void Display::mouseExit (const MouseEvent&) { hoverNode = hoverThr = labelNode = -1; hoverPos = {}; }
@@ -746,6 +837,18 @@ void Display::mouseUp (const MouseEvent&)
 
 void Display::mouseDoubleClick (const MouseEvent& e)
 {
+    // a value on a node's label: type into it
+    for (int i : { selectedNode, labelNode, hoverNode })
+        if (labelShown (i))
+            for (int f = 0; f < numFields; ++f)
+                if (labelField (i, f).expanded (3.0f, 1.0f).contains (e.position))
+                {
+                    selectedNode = i;
+                    if (onSelectNode) onSelectNode (i);
+                    startEdit (i, f);
+                    return;
+                }
+
     const int engine = (int) pv (pid::engine);
     if (engine != pid::nodes && engine != pid::spectral) return;
     const int n = hitNode (e.position);

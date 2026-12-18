@@ -39,6 +39,11 @@ public:
     int selectedNode = 0;
     std::function<void (int)> onSelectNode;
 
+    /** Values on a node's label that can be typed into: double-click one, Enter / Esc, Tab = next. */
+    enum Field { freqField = 0, qField = 1, gainField = 2, numFields = 3 };
+    juce::Rectangle<float> labelField (int node, int field) const;
+    bool isEditing() const noexcept { return editNode >= 0; }
+
 private:
     void timerCallback() override;
 
@@ -100,6 +105,23 @@ private:
     std::array<float, pid::numNodes> bodyDisp {}; // the body level of each node's region, display dB
     juce::String dragParam;
     juce::Point<float> hoverPos;
+
+    // typing values on a node's label
+    struct FieldEditor : juce::TextEditor
+    {
+        std::function<void (bool forward)> onTab;
+        bool keyPressed (const juce::KeyPress& k) override
+        {
+            if (k.getKeyCode() == juce::KeyPress::tabKey && onTab) { onTab (! k.getModifiers().isShiftDown()); return true; }
+            return juce::TextEditor::keyPressed (k);
+        }
+    };
+    FieldEditor fieldEditor;
+    int editNode = -1, editField = 0;
+    juce::String fieldParam (int node, int field) const;
+    juce::String fieldText (int node, int field) const;
+    void startEdit (int node, int field);
+    void finishEdit (bool commit);
     float dragStartNorm = 0.0f, dragStartX = 0.0f, dragStartGain = 0.0f, dragStartGainY = 0.0f;
     // node drags: the grab point stays where it was clicked (no jump); Shift = fine; Alt held
     // while dragging = move along one axis only (the one moved most), the other keeps its start value
