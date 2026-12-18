@@ -488,8 +488,16 @@ void Display::paintNodes (Graphics& g, bool spectral)
 
     g.setColour (sk.screenDim);
     g.setFont (panelFont (11.0f, false));
-    g.drawText ("drag: frequency, up / down: gain (Shift = fine)   wheel: Q   double-click: add / remove node   Alt-click or power icon: bypass   right-click: menu   band: threshold (drag)",
-                plot.reduced (8.0f, 6.0f), Justification::topLeft);
+   #if JUCE_MAC
+    const String selectKey = "Cmd";
+   #else
+    const String selectKey = "Ctrl";
+   #endif
+    const auto help = plot.reduced (8.0f, 6.0f);
+    g.drawText ("drag: frequency, up / down: gain (Shift = fine, Alt = one axis)   wheel: Q   double-click: add / remove node   double-click a value: type it",
+                help, Justification::topLeft);
+    g.drawText (selectKey + "-click or drag a box: select several   Alt-click or power icon: bypass   right-click: menu   band: threshold (drag)",
+                help.withTrimmedTop (15.0f), Justification::topLeft);
 
     // nothing placed yet: the plugin passes audio through untouched
     bool any = false;
