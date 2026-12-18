@@ -14,7 +14,7 @@ class SnapshotApp : public JUCEApplication, private Timer
 {
 public:
     const String getApplicationName() override { return "TranscendSnapshot"; }
-    const String getApplicationVersion() override { return "1.1"; }
+    const String getApplicationVersion() override { return "1.1.1"; }
 
     void initialise (const String& args) override
     {

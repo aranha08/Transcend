@@ -25,6 +25,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # the version comes from CMakeLists.txt and goes into the download names
+      - name: Version
+        shell: bash
+        run: echo "VERSION=$(sed -n 's/^project(Transcend VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)" >> "$GITHUB_ENV"
+
       # VST3 only (plus the test suite, which must pass before anything is packaged)
       - name: Configure
         shell: bash
@@ -51,13 +56,13 @@ jobs:
             cd dist
             codesign --force --deep --sign - Transcend.vst3
             codesign --verify --deep --strict --verbose=2 Transcend.vst3
-            ditto -c -k --keepParent Transcend.vst3 Transcend-VST3-macOS.zip
+            ditto -c -k --keepParent Transcend.vst3 "Transcend-$VERSION-VST3-macOS.zip"
             rm -rf Transcend.vst3
           fi
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Transcend-${{ matrix.name }}
+          name: Transcend-${{ env.VERSION }}-${{ matrix.name }}
           path: dist
 
   release:
