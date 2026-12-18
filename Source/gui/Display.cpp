@@ -129,7 +129,20 @@ void Display::timerCallback()
     for (int i = 0; i < tr::SpectralEngine::displayPoints; ++i)
         follow (specGainDisp[(size_t) i], proc.spectral.display[(size_t) i].load());
 
+    // another engine, or a node chosen in the panel: back to a single selection
+    const int engine = (int) pv (pid::engine);
+    if (engine != lastEngine || selectedNode != lastSelected) { lastEngine = engine; selectOnly (selectedNode); }
+    for (int i = 0; i < pid::numNodes; ++i)
+        if (! placed (i)) selMask &= ~(1u << i);
+
     repaint();
+}
+
+int Display::selectionSize() const
+{
+    int n = 0;
+    for (int i = 0; i < pid::numNodes; ++i) n += (placed (i) && isSelected (i)) ? 1 : 0;
+    return n;
 }
 
 //==============================================================================
@@ -144,6 +157,14 @@ void Display::paint (Graphics& g)
     {
         case pid::spectral: paintSpectral (g); paintThresholds (g); paintNodes (g, true); break;
         default: paintThresholds (g); paintNodes (g, false); break;
+    }
+
+    if (drag == Drag::lasso && ! lassoRect.isEmpty())
+    {
+        g.setColour (sk.screenText.withAlpha (0.08f));
+        g.fillRect (lassoRect);
+        g.setColour (sk.screenText.withAlpha (0.45f));
+        g.drawRect (lassoRect, 1.0f);
     }
 
     g.setColour (sk.panelEdge);
@@ -397,10 +418,16 @@ void Display::paintNodes (Graphics& g, bool spectral)
         const auto circle = Rectangle<float> (r * 2, r * 2).withCentre (c);
         g.setColour (sk.screen);
         g.fillEllipse (circle);
+        const bool alsoSel = ! sel && isSelected (i);
         if (on)
         {
-            g.setColour (sel ? sk.cut : (i == hoverNode ? sk.screenText : sk.screenDim));
-            g.drawEllipse (circle, sel ? 2.5f : 1.5f);
+            g.setColour (sel ? sk.cut : (alsoSel ? sk.cut.withAlpha (0.75f) : (i == hoverNode ? sk.screenText : sk.screenDim)));
+            g.drawEllipse (circle, sel ? 2.5f : (alsoSel ? 2.0f : 1.5f));
+            if (alsoSel) // a soft halo marks the rest of the selection
+            {
+                g.setColour (sk.cut.withAlpha (0.18f));
+                g.drawEllipse (circle.expanded (3.0f), 3.0f);
+            }
         }
         else // bypassed: dashed ring, dimmed number
         {
@@ -647,24 +674,48 @@ void Display::toggleActive (int i)
 
 void Display::showNodeMenu (int i)
 {
+    // on a selected node of a multi-selection, the menu acts on all selected nodes
+    std::vector<int> nodes;
+    if (isSelected (i) && selectionSize() > 1)
+    {
+        for (int k = 0; k < pid::numNodes; ++k)
+            if (placed (k) && isSelected (k)) nodes.push_back (k);
+    }
+    else
+        nodes.push_back (i);
+    const bool many = nodes.size() > 1;
+    const String what = many ? String ((int) nodes.size()) + " nodes" : "Node " + String (i + 1);
+    bool anyGain = false;
+    for (int k : nodes) anyGain = anyGain || std::abs (pv (nid (k, "gain"))) > 0.0f;
+
     PopupMenu m;
     m.setLookAndFeel (&getLookAndFeel());
-    m.addSectionHeader ("NODE " + String (i + 1));
+    m.addSectionHeader (what.toUpperCase());
     m.addItem (1, "Active", true, active (i));
     m.addSeparator();
-    m.addItem (2, "Gain to 0 dB", std::abs (pv (nid (i, "gain"))) > 0.0f);
+    m.addItem (2, "Gain to 0 dB", anyGain);
     m.addSeparator();
-    m.addItem (4, "Remove");
-    m.showMenuAsync (PopupMenu::Options().withMousePosition(), [safe = SafePointer<Display> (this), i] (int r)
+    m.addItem (4, many ? "Remove " + what : "Remove");
+    m.showMenuAsync (PopupMenu::Options().withMousePosition(), [safe = SafePointer<Display> (this), i, nodes, what] (int r)
     {
         if (safe == nullptr || r == 0) return;
         auto& d = *safe;
-        if (r == 1) d.toggleActive (i);
-        else if (r == 2) d.setParam (d.nid (i, "gain"), 0.0f);
+        if (r == 1)
+        {
+            const bool on = d.active (i); // all take the opposite of the clicked node's state
+            UndoHistory::Group group (d.proc.undo, String (on ? "Bypass " : "Activate ") + what);
+            for (int k : nodes) d.setParam (d.nid (k, "active"), on ? 0.0f : 1.0f);
+        }
+        else if (r == 2)
+        {
+            UndoHistory::Group group (d.proc.undo, "Gain to 0 dB: " + what);
+            for (int k : nodes) d.setParam (d.nid (k, "gain"), 0.0f);
+        }
         else if (r == 4)
         {
-            UndoHistory::Group group (d.proc.undo, "Remove Node " + String (i + 1));
-            d.setParam (d.nid (i, "on"), 0.0f);
+            UndoHistory::Group group (d.proc.undo, "Remove " + what);
+            for (int k : nodes) d.setParam (d.nid (k, "on"), 0.0f);
+            d.selectOnly (i);
         }
         d.repaint();
     });
@@ -716,9 +767,34 @@ void Display::mouseDown (const MouseEvent& e)
         const int n = hitNode (e.position);
         if (n >= 0)
         {
-            selectedNode = n;
-            if (onSelectNode) onSelectNode (n);
             if (e.mods.isPopupMenu()) { showNodeMenu (n); return; }
+            if (e.mods.isCommandDown())
+            {
+                // toggle this node in the selection (the main node moves to another selected one if needed)
+                if (isSelected (n) && selectionSize() > 1)
+                {
+                    selMask &= ~(1u << n);
+                    if (n == selectedNode)
+                        for (int k = 0; k < pid::numNodes; ++k)
+                            if (k != n && placed (k) && isSelected (k)) { selMask |= 1u << selectedNode; selMask &= ~(1u << n); selectedNode = k; break; }
+                }
+                else
+                {
+                    selMask |= 1u << selectedNode;
+                    selMask |= 1u << n;
+                    selectedNode = n;
+                }
+                selMask &= ~(1u << selectedNode);
+                lastSelected = selectedNode;
+                if (onSelectNode) onSelectNode (selectedNode);
+                repaint();
+                return;
+            }
+            if (! isSelected (n)) selectOnly (n); // clicking an unselected node: just that one
+            selMask |= (selectedNode != n ? 1u << selectedNode : 0u);
+            selectedNode = lastSelected = n;
+            selMask &= ~(1u << n);
+            if (onSelectNode) onSelectNode (n);
             if (e.mods.isAltDown()) { toggleActive (n); return; }
             drag = Drag::node;
             dragIndex = n;
@@ -726,6 +802,15 @@ void Display::mouseDown (const MouseEvent& e)
             // frequency and gain move together: one undo step
             dragGroup = std::make_unique<UndoHistory::Group> (proc.undo, "Move Node " + String (n + 1));
             if (auto* gp = param (nid (n, "gain"))) gp->beginChangeGesture();
+            // the rest of the selection moves along: remember where every selected node starts
+            for (int k = 0; k < pid::numNodes; ++k)
+            {
+                groupFreq[(size_t) k] = pv (nid (k, "freq"));
+                groupGain[(size_t) k] = pv (nid (k, "gain"));
+                if (k != n && placed (k) && isSelected (k))
+                    for (const char* pn : { "freq", "gain" })
+                        if (auto* q = param (nid (k, pn))) q->beginChangeGesture();
+            }
             grabOffset = e.position - handlePos (n);
             dragOrigin = e.position;
             originFreq = pv (nid (n, "freq"));
@@ -744,9 +829,20 @@ void Display::mouseDown (const MouseEvent& e)
             dragStartDb = pv (dragParam);
             dragStartY = e.position.y;
         }
+        else
+        {
+            // empty space: a selection rectangle (Cmd/Ctrl adds to the selection); a plain click leaves one node selected
+            lassoBase = e.mods.isCommandDown() ? (selMask | (1u << selectedNode)) : 0u;
+            if (! e.mods.isCommandDown()) selectOnly (selectedNode);
+            lassoStart = e.position;
+            lassoRect = {};
+            drag = Drag::lasso;
+            repaint();
+            return;
+        }
     }
 
-    if (drag != Drag::none)
+    if (drag == Drag::node || drag == Drag::threshold)
         if (auto* p = param (dragParam))
         {
             p->beginChangeGesture();
@@ -758,6 +854,24 @@ void Display::mouseDown (const MouseEvent& e)
 void Display::mouseDrag (const MouseEvent& e)
 {
     if (drag == Drag::none) return;
+    if (drag == Drag::lasso)
+    {
+        lassoRect = Rectangle<float> (lassoStart, e.position);
+        unsigned inside = 0;
+        int first = -1;
+        for (int k = 0; k < pid::numNodes; ++k)
+            if (placed (k) && lassoRect.contains (handlePos (k))) { inside |= 1u << k; if (first < 0) first = k; }
+        const unsigned all = lassoBase | inside;
+        if (all != 0)
+        {
+            const int main = ((all >> selectedNode) & 1u) ? selectedNode : first;
+            selectedNode = lastSelected = main;
+            selMask = all & ~(1u << main);
+            if (onSelectNode) onSelectNode (main);
+        }
+        repaint();
+        return;
+    }
     auto* p = param (dragParam);
     if (p == nullptr) return;
 
@@ -815,6 +929,16 @@ void Display::mouseDrag (const MouseEvent& e)
         if (std::abs (gdb) < 0.4f) gdb = 0.0f; // clicks into 0 dB
         gp->setValueNotifyingHost (gp->convertTo0to1 (gdb));
     }
+
+    // the rest of the selection: the same interval and the same dB change as the main node
+    const float ratio = pv (nid (dragIndex, "freq")) / jmax (1.0f, groupFreq[(size_t) dragIndex]);
+    const float dGain = pv (nid (dragIndex, "gain")) - groupGain[(size_t) dragIndex];
+    for (int k = 0; k < pid::numNodes; ++k)
+    {
+        if (k == dragIndex || ! placed (k) || ! isSelected (k)) continue;
+        if (auto* q = param (nid (k, "freq"))) q->setValueNotifyingHost (q->convertTo0to1 (jlimit (fMin, fMax, groupFreq[(size_t) k] * ratio)));
+        if (auto* q = param (nid (k, "gain"))) q->setValueNotifyingHost (q->convertTo0to1 (jlimit (-gainRange, gainRange, groupGain[(size_t) k] + dGain)));
+    }
     if (fine)
     {
         dragStartNorm = p->getValue(); dragStartX = e.position.x;
@@ -825,14 +949,22 @@ void Display::mouseDrag (const MouseEvent& e)
 
 void Display::mouseUp (const MouseEvent&)
 {
-    if (drag != Drag::none)
+    if (drag == Drag::node || drag == Drag::threshold)
         if (auto* p = param (dragParam))
             p->endChangeGesture();
     if (drag == Drag::node)
+    {
         if (auto* gp = param (nid (dragIndex, "gain")))
             gp->endChangeGesture();
+        for (int k = 0; k < pid::numNodes; ++k)
+            if (k != dragIndex && placed (k) && isSelected (k))
+                for (const char* pn : { "freq", "gain" })
+                    if (auto* q = param (nid (k, pn))) q->endChangeGesture();
+    }
+    lassoRect = {};
     dragGroup.reset();
     drag = Drag::none;
+    repaint();
 }
 
 void Display::mouseDoubleClick (const MouseEvent& e)
@@ -891,11 +1023,20 @@ void Display::mouseWheelMove (const MouseEvent& e, const MouseWheelDetails& w)
     int n = hitNode (e.position);
     if (n < 0) n = selectedNode;
     if (n < 0 || ! placed (n)) return;
-    if (auto* p = param (nid (n, "q")))
+    const float factor = std::pow (2.0f, w.deltaY * (e.mods.isShiftDown() ? 0.5f : 2.0f));
+    const bool all = isSelected (n) && selectionSize() > 1;
+    // several nodes: one undo step per wheel move; a single node: quick wheel moves merge into one step
+    std::unique_ptr<UndoHistory::Group> group;
+    if (all) group = std::make_unique<UndoHistory::Group> (proc.undo, "Q of " + String (selectionSize()) + " nodes");
+    for (int k = 0; k < pid::numNodes; ++k)
     {
-        const float q = pv (nid (n, "q")) * std::pow (2.0f, w.deltaY * (e.mods.isShiftDown() ? 0.5f : 2.0f));
-        p->beginChangeGesture();
-        p->setValueNotifyingHost (p->convertTo0to1 (jlimit (0.2f, 18.0f, q)));
-        p->endChangeGesture();
+        if (! placed (k) || (all ? ! isSelected (k) : k != n)) continue;
+        if (auto* p = param (nid (k, "q")))
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (p->convertTo0to1 (jlimit (0.2f, 18.0f, pv (nid (k, "q")) * factor)));
+            p->endChangeGesture();
+        }
     }
+    repaint();
 }

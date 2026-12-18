@@ -21,7 +21,11 @@ Each engine keeps its own 8 nodes.
 
 ## Nodes
 
-Double-click the display to add a node; double-click a node to remove it. Every node has:
+Double-click the display to add a node; double-click a node to remove it.
+
+**Several nodes at once:** Cmd-click (Mac) / Ctrl-click (Windows) a node to add it to the selection or take it out, or drag a rectangle on empty space (with Cmd/Ctrl it adds to the selection). Dragging any selected node moves them all by the same interval and the same dB, the mouse wheel over a selected node scales the Q of all of them, and the right-click menu (Active, Gain to 0 dB, Remove) acts on all of them. Each such edit is one undo step. The node you clicked last is the main one: its label and the panel below show it. A click on empty space goes back to one node.
+
+Every node has:
 
 | Control | What it does |
 |---|---|
@@ -152,6 +156,7 @@ Pick a skin from the menu in the header: **Midnight**, **Daylight**, **Ocean**, 
 - **Spectral nodes:** up to 8 nodes shape the Spectral engine region by region, with a Level/Flux detector.
 - **Threshold bands** on the analyzer: one translucent band per node behind its Q shape, draggable, reaching into the body below 0 dB (threshold range −24 to +24 dB).
 - **Neutral by default:** no nodes at start, and new nodes at 0 dB. Nothing outside a node is processed.
+- **Multi-select:** Cmd/Ctrl-click or a rectangle; move, Q, bypass, reset or remove several nodes in one step.
 - **Bypass on the node:** power icon, Alt/Option-click, right-click menu or the ACTIVE button. Switching is click-free.
 - **Skins** and **undo / redo**.
 - **Removed:** the Multiband engine, the Spectral range layer, and the "Both" mode.

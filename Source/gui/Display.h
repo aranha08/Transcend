@@ -36,8 +36,14 @@ public:
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     void mouseExit (const juce::MouseEvent&) override;
 
-    int selectedNode = 0;
+    int selectedNode = 0; // the main selected node: the panel shows it, its label stays up
     std::function<void (int)> onSelectNode;
+
+    /** Multi-select: Cmd/Ctrl-click toggles a node, a rectangle dragged on empty space selects the
+        nodes inside it; dragging a selected node moves them all (same interval, same dB), the wheel
+        and the right-click menu act on all of them. The main node is always part of the selection. */
+    bool isSelected (int i) const noexcept { return i >= 0 && (i == selectedNode || ((selMask >> i) & 1u) != 0); }
+    int selectionSize() const;
 
     /** Values on a node's label that can be typed into: double-click one, Enter / Esc, Tab = next. */
     enum Field { freqField = 0, qField = 1, gainField = 2, numFields = 3 };
@@ -97,7 +103,7 @@ private:
     std::array<float, pid::numNodes> nodeGainDisp {};
     std::array<float, tr::SpectralEngine::displayPoints> specGainDisp {};
 
-    enum class Drag { none, node, threshold };
+    enum class Drag { none, node, threshold, lasso };
     Drag drag = Drag::none;
     int dragIndex = -1, hoverNode = -1, hoverThr = -1;
     int labelNode = -1; // a node whose details show because the mouse is on it (or on its label)
@@ -127,6 +133,12 @@ private:
     // while dragging = move along one axis only (the one moved most), the other keeps its start value
     juce::Point<float> grabOffset, dragOrigin;
     float originFreq = 1000.0f, originGain = 0.0f;
+    std::array<float, pid::numNodes> groupFreq {}, groupGain {}; // every selected node at the start of a drag
+    unsigned selMask = 0, lassoBase = 0;
+    int lastSelected = 0, lastEngine = -1;
+    juce::Point<float> lassoStart;
+    juce::Rectangle<float> lassoRect;
+    void selectOnly (int i) { selMask = 0; selectedNode = lastSelected = i; }
     bool lastFine = false;
     std::unique_ptr<UndoHistory::Group> dragGroup; // a node drag moves frequency and gain: one undo step
 };

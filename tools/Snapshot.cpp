@@ -207,6 +207,77 @@ private:
                         type ("", KeyPress::escapeKey);
                         std::fflush (stdout);
                     }
+                    // multi-select (Spectral nodes 1 and 2: 70 Hz +9 dB, 6 kHz -10 dB)
+                    {
+                        auto val = [this] (int i, const char* n) { return proc->apvts.getRawParameterValue (pid::snode (i, n))->load(); };
+                        auto setv = [this] (int i, const char* n, float v) { auto* q = proc->apvts.getParameter (pid::snode (i, n)); q->setValueNotifyingHost (q->convertTo0to1 (v)); };
+                        auto report = [] (bool ok, const String& what) { std::printf ("%s %s\n", ok ? "PASS" : "FAIL", what.toRawUTF8()); };
+                        const auto plot = d->getLocalBounds().toFloat().reduced (1.0f).withTrimmedBottom (18.0f).withTrimmedRight (34.0f);
+                        auto handle = [&] (int i)
+                        {
+                            return Point<float> (plot.getX() + plot.getWidth() * std::log (val (i, "freq") / 20.0f) / std::log (1000.0f),
+                                                 plot.getCentreY() - val (i, "gain") / 24.0f * plot.getHeight() * 0.44f);
+                        };
+                        auto ev = [&] (Point<float> at, ModifierKeys mods, int clicks = 1)
+                        {
+                            return MouseEvent (Desktop::getInstance().getMainMouseSource(), at, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                               d, d, Time::getCurrentTime(), at, Time::getCurrentTime(), clicks, false);
+                        };
+                        const auto lmb = ModifierKeys (ModifierKeys::leftButtonModifier);
+                        const auto cmd = ModifierKeys (ModifierKeys::leftButtonModifier | ModifierKeys::commandModifier);
+                        const float f0 = val (0, "freq"), g0 = val (0, "gain"), f1 = val (1, "freq"), g1 = val (1, "gain"), q0 = val (0, "q"), q1 = val (1, "q");
+
+                        // node 2 selected, Cmd/Ctrl-click node 1
+                        d->mouseDown (ev (handle (1), lmb)); d->mouseUp (ev (handle (1), lmb));
+                        d->mouseDown (ev (handle (0), cmd)); d->mouseUp (ev (handle (0), cmd));
+                        report (d->selectionSize() == 2 && d->isSelected (0) && d->isSelected (1), "Cmd/Ctrl-click adds a node: " + String (d->selectionSize()) + " selected");
+
+                        // drag node 2: node 1 moves by the same interval and the same dB
+                        const auto from = handle (1);
+                        d->mouseDown (ev (from, lmb));
+                        d->mouseDrag (ev (from + Point<float> (-60.0f, -25.0f), lmb));
+                        d->mouseUp (ev (from + Point<float> (-60.0f, -25.0f), lmb));
+                        const float r1 = val (1, "freq") / f1, r0 = val (0, "freq") / f0;
+                        const float dg1 = val (1, "gain") - g1, dg0 = val (0, "gain") - g0;
+                        report (std::abs (r0 / r1 - 1.0f) < 0.001f && r1 < 0.95f && std::abs (dg0 - dg1) < 0.01f && dg1 > 1.0f,
+                                "drag moves both: x" + String (r1, 3) + " / x" + String (r0, 3) + ", " + String (dg1, 2) + " / " + String (dg0, 2) + " dB");
+
+                        // one undo step restores both
+                        proc->undo.undo();
+                        report (std::abs (val (0, "freq") - f0) < 0.1f && std::abs (val (1, "freq") - f1) < 0.5f
+                                && std::abs (val (0, "gain") - g0) < 0.01f && std::abs (val (1, "gain") - g1) < 0.01f, "one undo restores both nodes");
+
+                        // the wheel over a selected node: Q of both
+                        d->mouseWheelMove (ev (handle (1), {}), MouseWheelDetails { 0.0f, 0.25f, false, false, false });
+                        report (val (0, "q") > q0 * 1.2f && val (1, "q") > q1 * 1.2f, "wheel: Q of both (" + String (val (0, "q"), 2) + ", " + String (val (1, "q"), 2) + ")");
+                        setv (0, "q", q0); setv (1, "q", q1);
+
+                        // a plain click on empty space: back to one node
+                        const Point<float> empty (plot.getX() + 20.0f, plot.getBottom() - 20.0f);
+                        d->mouseDown (ev (empty, lmb)); d->mouseUp (ev (empty, lmb));
+                        report (d->selectionSize() == 1, "click on empty space: " + String (d->selectionSize()) + " selected");
+
+                        // a rectangle around node 2 only
+                        const auto h1 = handle (1);
+                        d->mouseDown (ev (h1 + Point<float> (-40.0f, -40.0f), lmb));
+                        d->mouseDrag (ev (h1 + Point<float> (40.0f, 40.0f), lmb));
+                        d->mouseUp (ev (h1 + Point<float> (40.0f, 40.0f), lmb));
+                        report (d->selectionSize() == 1 && d->selectedNode == 1, "rectangle around node 2 only: node 2 selected");
+                        // a rectangle around everything: all placed nodes
+                        d->mouseDown (ev ({ plot.getX() + 2.0f, plot.getY() + 2.0f }, lmb));
+                        d->mouseDrag (ev ({ plot.getRight() - 2.0f, plot.getBottom() - 2.0f }, lmb));
+                        auto lasso = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);
+                        d->mouseUp (ev ({ plot.getRight() - 2.0f, plot.getBottom() - 2.0f }, lmb));
+                        report (d->selectionSize() == 3, "rectangle around everything: " + String (d->selectionSize()) + " selected (3 placed)");
+                        {
+                            FileOutputStream ls (outDir.getChildFile ("gui_multiselect.png"));
+                            ls.setPosition (0); ls.truncate();
+                            PNGImageFormat().writeImageToStream (lasso, ls);
+                        }
+                        d->mouseDown (ev (empty, lmb)); d->mouseUp (ev (empty, lmb));
+                        d->selectedNode = 0;
+                        std::fflush (stdout);
+                    }
                     // how long one repaint of the display takes (software renderer, 1x)
                     Image tmp (Image::ARGB, d->getWidth(), d->getHeight(), true);
                     const auto t0 = Time::getMillisecondCounterHiRes();
