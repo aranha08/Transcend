@@ -158,6 +158,11 @@ public:
             const float ra = rSkirt + rScale * 0.02f;
             arc.addCentredArc (c.x, c.y, ra, ra, 0.0f, jmin (a0, a1), jmax (a0, a1), true);
             const auto accent = s.getProperties().getWithDefault ("accent", "cut").toString() == "boost" ? sk.boost : sk.cut;
+            // a soft, creamy halo under the crisp arc: wide and faint, then medium
+            g.setColour (accent.withAlpha (enabled ? 0.07f : 0.02f));
+            g.strokePath (arc, PathStrokeType (11.0f, PathStrokeType::curved, PathStrokeType::rounded));
+            g.setColour (accent.withAlpha (enabled ? 0.15f : 0.05f));
+            g.strokePath (arc, PathStrokeType (5.5f, PathStrokeType::curved, PathStrokeType::rounded));
             g.setColour (accent.withAlpha (enabled ? 0.95f : 0.25f));
             g.strokePath (arc, PathStrokeType (2.2f, PathStrokeType::curved, PathStrokeType::rounded));
         }
@@ -169,27 +174,65 @@ public:
         // knurled skirt
         g.setGradientFill (ColourGradient (sk.knobSkirtTop, c.x, c.y - rSkirt, sk.knobSkirtBottom, c.x, c.y + rSkirt, false));
         g.fillEllipse (Rectangle<float> (rSkirt * 2.0f, rSkirt * 2.0f).withCentre (c));
-        g.setColour (Colour (0xff050505).withAlpha (0.8f));
-        const int ridges = 36;
+        // knurling: each groove fades from the rim (deep) towards the cap (dissolving), with a faint
+        // highlight beside it that catches a light from the top left: lit, not printed
+        const int ridges = 48;
+        const float spin = startAngle + (endAngle - startAngle) * pos;
+        const float lightAngle = -0.6f; // radians from the top, towards the left
+        auto at = [&c] (float r, float ang) { return Point<float> (c.x + r * std::sin (ang), c.y - r * std::cos (ang)); };
+        const float rIn = rCap * 1.04f, rOut = rSkirt * 0.97f;
         for (int i = 0; i < ridges; ++i)
         {
-            const float a = MathConstants<float>::twoPi * (float) i / (float) ridges + (startAngle + (endAngle - startAngle) * pos);
-            g.drawLine (c.x + rCap * 1.02f * std::sin (a), c.y - rCap * 1.02f * std::cos (a),
-                        c.x + rSkirt * 0.98f * std::sin (a), c.y - rSkirt * 0.98f * std::cos (a), 1.0f);
+            const float a = MathConstants<float>::twoPi * (float) i / (float) ridges + spin;
+            const float lit = 0.5f + 0.5f * std::cos (a - lightAngle); // 1 facing the light, 0 away from it
+            for (int seg = 0; seg < 3; ++seg) // rim -> cap, fading out
+            {
+                const float r0 = rOut - (rOut - rIn) * (float) seg / 3.0f, r1 = rOut - (rOut - rIn) * (float) (seg + 1) / 3.0f;
+                const float fade = 1.0f - 0.4f * (float) seg;
+                // soft grooves, and cream (not white) highlights: a smooth, warm knurl
+                g.setColour (Colour (0xff050505).withAlpha ((enabled ? 0.55f : 0.35f) * fade));
+                g.drawLine (Line<float> (at (r0, a), at (r1, a)), 0.8f);
+                g.setColour (sk.text.withAlpha ((enabled ? 0.17f : 0.06f) * lit * fade));
+                const float ah = a + MathConstants<float>::pi / (float) ridges * 0.55f;
+                g.drawLine (Line<float> (at (r0, ah), at (r1, ah)), 0.75f);
+            }
         }
 
-        // flat cap with a soft top light
-        g.setGradientFill (ColourGradient (sk.knobCapTop, c.x, c.y - rCap, sk.knobCapBottom, c.x, c.y + rCap, false));
-        g.fillEllipse (Rectangle<float> (rCap * 2.0f, rCap * 2.0f).withCentre (c));
-        g.setColour (Colours::white.withAlpha (0.07f));
-        g.drawEllipse (Rectangle<float> (rCap * 2.0f, rCap * 2.0f).withCentre (c).reduced (0.5f), 1.0f);
+        // dark cap on the knurled skirt (each skin's own cap colours), lit from the top left
+        const auto capTop = sk.knobCapTop, capBottom = sk.knobCapBottom;
+        const auto capR = Rectangle<float> (rCap * 2.0f, rCap * 2.0f).withCentre (c);
 
-        // pointer line: printed white stripe running from the cap to the skirt edge
-        const float a = startAngle + (endAngle - startAngle) * pos;
-        const Point<float> p1 (c.x + rCap * 0.25f * std::sin (a), c.y - rCap * 0.25f * std::cos (a));
-        const Point<float> p2 (c.x + rSkirt * 0.96f * std::sin (a), c.y - rSkirt * 0.96f * std::cos (a));
-        g.setColour (enabled ? sk.knobPointer : sk.dim);
-        g.drawLine (Line<float> (p1, p2), jmax (2.0f, size * 0.035f));
+        // the cap sits on the skirt: a soft shadow around it
+        g.setColour (Colours::black.withAlpha (0.35f));
+        g.fillEllipse (capR.expanded (rCap * 0.07f).translated (0.0f, rCap * 0.05f));
+
+        g.setGradientFill (ColourGradient (capTop, c.x + rCap * 0.6f * std::sin (lightAngle), c.y - rCap * 0.6f * std::cos (lightAngle),
+                                           capBottom, c.x - rCap * 0.8f * std::sin (lightAngle), c.y + rCap * 0.8f * std::cos (lightAngle), false));
+        g.fillEllipse (capR);
+        // translucent sheen and a soft molded edge
+        {
+            const auto sheen = Rectangle<float> (rCap * 1.3f, rCap * 0.95f).withCentre (at (rCap * 0.38f, lightAngle));
+            g.setGradientFill (ColourGradient (Colours::white.withAlpha (enabled ? 0.09f : 0.03f), sheen.getCentreX(), sheen.getCentreY(),
+                                               Colours::white.withAlpha (0.0f), sheen.getRight(), sheen.getBottom(), true));
+            g.fillEllipse (sheen);
+            g.setGradientFill (ColourGradient (Colours::white.withAlpha (enabled ? 0.18f : 0.05f), c.x + rCap * std::sin (lightAngle), c.y - rCap * std::cos (lightAngle),
+                                               Colours::black.withAlpha (0.35f), c.x - rCap * std::sin (lightAngle), c.y + rCap * std::cos (lightAngle), false));
+            g.drawEllipse (capR.reduced (0.6f), 1.2f);
+        }
+
+        // pointer: a light grey line from the centre to the rim, solid at the tip and fading
+        // towards the centre, over a faint glow
+        const float a = spin;
+        const float pw = jmax (2.0f, size * 0.035f);
+        const Point<float> pCentre = at (rCap * 0.18f, a), pRim = at (rSkirt * 0.96f, a);
+        const auto grey = enabled ? Colour (0xffc8c8c6) : sk.dim;
+        Path stripe;
+        stripe.startNewSubPath (pCentre);
+        stripe.lineTo (pRim);
+        g.setColour (grey.withAlpha (enabled ? 0.10f : 0.04f));
+        g.strokePath (stripe, PathStrokeType (pw * 2.6f, PathStrokeType::curved, PathStrokeType::rounded));
+        g.setGradientFill (ColourGradient (grey.withAlpha (enabled ? 0.95f : 0.5f), pRim.x, pRim.y, grey.withAlpha (enabled ? 0.18f : 0.08f), pCentre.x, pCentre.y, false));
+        g.strokePath (stripe, PathStrokeType (pw, PathStrokeType::curved, PathStrokeType::rounded));
     }
 
     juce::Label* createSliderTextBox (juce::Slider& s) override
